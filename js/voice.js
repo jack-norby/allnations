@@ -36,13 +36,15 @@ export class Listener {
     };
     rec.onerror = (e) => {
       if (e.error === "no-speech" || e.error === "aborted") return;
+      this.active = false;
+      this._pendingStart = false;
+      clearTimeout(this.timer);
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        this.active = false;
         this.onError?.("Microphone access was blocked. Allow the mic for this site in your browser, then try again.");
       } else if (e.error === "network") {
         this.onError?.("Speech recognition needs an internet connection.");
       } else {
-        this.onError?.(`Voice input error: ${e.error}`);
+        this.onError?.(e.error === "audio-capture" ? "No microphone was found." : `Voice input error: ${e.error}`);
       }
     };
     rec.onend = () => {
@@ -96,6 +98,12 @@ export class Listener {
   release() {
     if (!this.rec || !this.active) return;
     this.active = false;
+    if (this._pendingStart) { // never actually started: nothing was heard
+      this._pendingStart = false;
+      this._deliver();
+      this.onState?.("idle");
+      return;
+    }
     this._releasing = true;
     try { this.rec.stop(); } catch { this._releasing = false; this._deliver(); }
   }
@@ -155,10 +163,15 @@ export function unlockSpeech() {
 }
 
 let speakToken = 0;
+let finishSpeaking = null;  // resolves the current speak() promise
+let currentUtterance = null; // held so Chrome doesn't garbage-collect it mid-sentence
 
 export function stopSpeaking() {
   speakToken++;
+  const done = finishSpeaking;
+  finishSpeaking = null;
   if (canSpeak) speechSynthesis.cancel();
+  done?.();
 }
 
 // Speak sentence by sentence (long utterances get cut off in some browsers).
@@ -169,14 +182,22 @@ export function speak(text, { voice, rate = 1 } = {}) {
   const token = speakToken;
   const chunks = text.replace(/\s+/g, " ").match(/[^.!?]+[.!?]+["”’)]*|[^.!?]+$/g) || [text];
   return new Promise((resolve) => {
-    let i = 0;
+    let i = 0, watchdog;
+    const finish = () => { clearTimeout(watchdog); if (finishSpeaking === finish) finishSpeaking = null; currentUtterance = null; resolve(); };
+    finishSpeaking = finish;
     const next = () => {
-      if (token !== speakToken || i >= chunks.length) return resolve();
-      const u = new SpeechSynthesisUtterance(chunks[i++].trim());
+      clearTimeout(watchdog);
+      if (token !== speakToken || i >= chunks.length) return finish();
+      const chunk = chunks[i++].trim();
+      const u = new SpeechSynthesisUtterance(chunk);
+      currentUtterance = u;
+      // If the browser never reports the end of a sentence, move on anyway.
+      const advance = () => { if (currentUtterance === u) next(); }; // each sentence advances once
+      watchdog = setTimeout(advance, 4000 + (chunk.length * 120) / rate);
       if (voice) { u.voice = voice; u.lang = voice.lang; }
       u.rate = rate;
-      u.onend = next;
-      u.onerror = next;
+      u.onend = advance;
+      u.onerror = advance;
       speechSynthesis.speak(u);
     };
     next();

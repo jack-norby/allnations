@@ -134,6 +134,7 @@ $("#start-btn").addEventListener("click", () => {
 // ── Conversation ───────────────────────────────────────────────────────────
 let session = null;
 let callActive = false;
+let isSpeaking = false;
 let interimEl = null;
 
 const listener = new Listener({
@@ -145,7 +146,7 @@ const listener = new Listener({
 
 function startConversation({ worldviewId } = {}) {
   const wvId = worldviewId || selection.worldviewId;
-  const worldview = wvId === "surprise" ? pick(WORLDVIEWS) : byId(WORLDVIEWS, wvId);
+  const worldview = (wvId !== "surprise" && byId(WORLDVIEWS, wvId)) || pick(WORLDVIEWS);
   const relationship = byId(RELATIONSHIPS, selection.relationshipId) || RELATIONSHIPS[0];
   const difficulty = byId(DIFFICULTIES, selection.difficultyId) || DIFFICULTIES[0];
   const person = makePerson(worldview);
@@ -206,6 +207,7 @@ function sendUser(text) {
   if (!text || !session) return;
   if (session.busy) { toast("Hang on, they’re still replying."); return; }
   stopSpeaking();
+  clearErrors();
   session.messages.push({ role: "user", text });
   addBubble("user", text);
   requestReply();
@@ -222,9 +224,17 @@ function apiMessages() {
   return out;
 }
 
+// "*leans back*", "*takes a sip*", "*laughs*" are stage directions; "*really*" is emphasis.
+const ACTION_WORDS = /^(smiles?|grins?|laughs?|chuckles?|sighs?|nods?|shrugs?|pauses?|winks?|frowns?|blinks?|beams?|smirks?)$/i;
+function isAction(inner) {
+  const words = inner.trim().split(/\s+/);
+  if (words.length === 1) return ACTION_WORDS.test(words[0].replace(/[^a-z]/gi, ""));
+  return /^[a-z]+(s|ed)$/i.test(words[0]) && !/^(is|was|has|does|this|yes|always|perhaps|unless|across|thus|less|plus)$/i.test(words[0]);
+}
+
 function cleanReply(text, name) {
   return text
-    .replace(/\*[^*]{1,80}\*/g, "")            // *smiles* style actions
+    .replace(/\*{1,2}([^*]{1,80})\*{1,2}/g, (m, inner) => (isAction(inner) ? "" : inner)) // drop *smiles*, keep *really*
     .replace(/\([^)]*(smiles|laughs|pauses|sighs|nods)[^)]*\)/gi, "")
     .replace(new RegExp(`^\\s*${name}\\s*:\\s*`, "i"), "")
     .replace(/^"(.*)"$/s, "$1")
@@ -232,8 +242,11 @@ function cleanReply(text, name) {
     .trim();
 }
 
+function clearErrors() { document.querySelectorAll("#messages .msg.error").forEach((e) => e.remove()); }
+
 async function requestReply() {
   const s = session;
+  clearErrors();
   s.busy = true;
   updateMicUI();
   setStatus(`${s.person.name} is thinking…`);
@@ -260,10 +273,12 @@ async function requestReply() {
     $("#messages").append(errEl);
     scrollDown();
     setStatus("");
+    if (s.mode === "call" && callActive) listener.start("call");
     updateMicUI();
     return;
   }
-  if (session !== s) return;
+  // A newer turn may have started while they were talking (e.g. you typed over them).
+  if (session !== s || s.busy) return;
   afterReply();
 }
 
@@ -276,8 +291,10 @@ async function speakReply(text) {
     session.mode === "call" ? `${session.person.name} is talking. Tap here to interrupt.` : `${session.person.name} is talking. Tap here to skip.`,
     () => stopSpeaking(),
   );
-  updateMicUI(true);
+  isSpeaking = true;
+  updateMicUI();
   await speak(text, { voice, rate: settings.rate });
+  isSpeaking = false;
   avatar.classList.remove("speaking");
 }
 
@@ -287,7 +304,7 @@ function afterReply() {
   updateMicUI();
 }
 
-function updateMicUI(speaking = false) {
+function updateMicUI() {
   if (!session) return;
   const mic = $("#mic-btn");
   const label = $("#mic-label");
@@ -302,11 +319,11 @@ function updateMicUI(speaking = false) {
     else {
       mic.classList.add(listening ? "live" : "in-call");
       mic.setAttribute("aria-label", "End call");
-      label.textContent = listening ? "Listening… (tap to end call)" : "On the call (tap to end)";
+      label.textContent = listening ? "Listening… (tap to end call)" : isSpeaking ? "Tap to interrupt" : "On the call (tap to end)";
       if (listening) setStatus("Your turn. Just talk.");
     }
   }
-  if (session.busy && !speaking) label.textContent = session.mode === "call" && callActive ? "On the call (tap to end)" : "Wait for their reply…";
+  if (session.busy && !isSpeaking) label.textContent = session.mode === "call" && callActive ? "On the call (tap to end)" : "Wait for their reply…";
 }
 
 // Push-to-talk: hold the mic button or the space bar.
@@ -325,6 +342,7 @@ mic.addEventListener("pointerup", pttUp);
 mic.addEventListener("pointercancel", pttUp);
 mic.addEventListener("click", () => {
   if (session?.mode !== "call") return;
+  if (callActive && isSpeaking) { stopSpeaking(); return; } // interrupt them, stay on the call
   if (callActive) {
     callActive = false;
     listener.stop();
@@ -356,6 +374,7 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("keyup", (e) => {
   if (e.code !== "Space" || !spaceHeld) return;
+  e.preventDefault();
   spaceHeld = false;
   pttUp();
 });

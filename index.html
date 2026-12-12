@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>All Nations</title>
+  <meta name="description" content="Practice faith conversations out loud with people of other worldviews, then get coaching." />
+  <meta name="theme-color" content="#fbf7ee" />
+  <link rel="icon" href="img/cross.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IM+Fell+English:ital@0;1&display=swap" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <!-- Heaven above, the nations below: light from the top, each worldview's
+       colour glowing faintly at the bottom, and motes of light rising upward. -->
+  <div class="atmosphere" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <div class="motes" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="grain" aria-hidden="true"></div>
+
+  <!-- ── Home / setup ─────────────────────────────────────────────── -->
+  <main id="view-home" class="view">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo" aria-hidden="true"></span>
+        <span class="wordmark">All Nations</span>
+      </div>
+      <nav class="top-actions">
+        <button class="icon-btn" data-go="history" title="Your practice history" aria-label="History">
+          <svg viewBox="0 0 24 24"><path d="M12 8v4l3 2M3 12a9 9 0 1 0 3-6.7M3 4v4h4"/></svg>
+        </button>
+        <button class="icon-btn" data-go="settings" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        </button>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <div class="hero-light" aria-hidden="true"></div>
+      <div class="hero-cross" aria-hidden="true"></div>
+      <h1 class="display">All<br />Nations</h1>
+      <p class="tagline">Make disciples of all nations · Matthew 28:19</p>
+      <p class="hero-verse">“After this I looked, and there before me was a great multitude that no one could count, from every nation, tribe, people and language, standing before the throne and before the Lamb.” <cite>Revelation 7:9</cite></p>
+    </section>
+
+    <div id="setup-banner" class="banner" hidden>
+      <div>
+        <strong>One-time setup:</strong> connect a free AI key so your conversation partners can talk.
+      </div>
+      <button class="btn small" data-go="settings">Set up (2 min)</button>
+    </div>
+
+    <p id="last-focus" class="last-focus" hidden></p>
+
+    <section class="step">
+      <h2><span class="num">01</span> Who are you talking with?</h2>
+      <div id="worldview-list" class="worldviews"></div>
+    </section>
+
+    <section class="step">
+      <h2><span class="num">02</span> Where?</h2>
+      <div id="relationship-list" class="chips"></div>
+    </section>
+
+    <section class="step">
+      <h2><span class="num">03</span> Difficulty</h2>
+      <div id="difficulty-list" class="segmented"></div>
+    </section>
+
+    <section class="step">
+      <h2><span class="num">04</span> How do you want to talk?</h2>
+      <div id="mode-list" class="modes">
+        <button class="mode" data-mode="ptt">
+          <strong>Push to talk</strong>
+          <span>Hold the button while you speak. Time to think between turns.</span>
+        </button>
+        <button class="mode" data-mode="call">
+          <strong>Phone call</strong>
+          <span>Hands-free, back and forth like a real call. A real challenge.</span>
+        </button>
+        <button class="mode" data-mode="type">
+          <strong>Type</strong>
+          <span>Text chat. Replies can still be read aloud.</span>
+        </button>
+      </div>
+      <p id="voice-support-note" class="note" hidden></p>
+    </section>
+
+    <div class="start-row">
+      <button id="start-btn" class="btn primary big">Start conversation</button>
+    </div>
+
+    <footer class="footer">
+      “Always be prepared to give an answer to everyone who asks you to give the reason for the hope that you have. But do this with gentleness and respect.” <cite>1 Peter 3:15</cite>
+    </footer>
+  </main>
+
+  <!-- ── Conversation ─────────────────────────────────────────────── -->
+  <main id="view-chat" class="view chat-view" hidden>
+    <header class="chat-top">
+      <button class="icon-btn" id="chat-back" title="Leave conversation" aria-label="Leave conversation">
+        <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+      <div class="who">
+        <div class="avatar" id="chat-avatar"></div>
+        <div>
+          <div class="who-name" id="chat-name"></div>
+          <div class="who-sub" id="chat-sub"></div>
+        </div>
+      </div>
+      <button class="icon-btn" id="speaker-toggle" title="Read replies aloud" aria-label="Read replies aloud" aria-pressed="true">
+        <svg class="on" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>
+        <svg class="off" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM22 9l-6 6M16 9l6 6"/></svg>
+      </button>
+    </header>
+
+    <div id="messages" class="messages" aria-live="polite"></div>
+
+    <div class="composer">
+      <div id="status" class="status" aria-live="polite"></div>
+      <div class="voice-row" id="voice-row">
+        <button id="mic-btn" class="mic" aria-label="Hold to talk">
+          <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        </button>
+        <div id="mic-label" class="mic-label">Hold to talk</div>
+      </div>
+      <form id="text-form" class="text-form">
+        <input id="text-input" type="text" autocomplete="off" placeholder="Or type a reply…" aria-label="Type a reply" />
+        <button class="btn" type="submit" aria-label="Send">Send</button>
+      </form>
+      <button id="finish-btn" class="btn ghost finish">Finish &amp; get feedback</button>
+    </div>
+  </main>
+
+  <!-- ── Feedback ─────────────────────────────────────────────────── -->
+  <main id="view-feedback" class="view" hidden>
+    <header class="topbar">
+      <button class="icon-btn" data-go="home" aria-label="Home">
+        <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+      <h1 class="page-title">Coaching</h1>
+      <span></span>
+    </header>
+    <div id="feedback-body"></div>
+  </main>
+
+  <!-- ── History ──────────────────────────────────────────────────── -->
+  <main id="view-history" class="view" hidden>
+    <header class="topbar">
+      <button class="icon-btn" data-go="home" aria-label="Home">
+        <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+      <h1 class="page-title">Your practice</h1>
+      <span></span>
+    </header>
+    <div id="history-body"></div>
+  </main>
+
+  <!-- ── Settings ─────────────────────────────────────────────────── -->
+  <main id="view-settings" class="view" hidden>
+    <header class="topbar">
+      <button class="icon-btn" data-go="home" aria-label="Home">
+        <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+      <h1 class="page-title">Settings</h1>
+      <span></span>
+    </header>
+
+    <form id="settings-form" class="settings">
+      <fieldset>
+        <legend>AI provider</legend>
+        <div id="provider-list" class="provider-list"></div>
+        <label class="field">
+          <span>API key</span>
+          <div class="key-row">
+            <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key" />
+            <button type="button" class="btn small" id="key-show">Show</button>
+          </div>
+          <small id="key-hint"></small>
+        </label>
+        <label class="field" id="model-field">
+          <span>Model</span>
+          <input id="model-input" type="text" spellcheck="false" />
+          <select id="model-select" hidden></select>
+          <small id="model-hint"></small>
+        </label>
+        <p class="note">Your key is saved only in this browser on this device. It’s never sent anywhere except to the AI provider.</p>
+        <button type="button" class="btn small" id="test-ai">Test connection</button>
+        <span id="test-result" class="test-result"></span>
+      </fieldset>
+
+      <fieldset>
+        <legend>Voice</legend>
+        <label class="field">
+          <span>Voice for men</span>
+          <select id="voice-m"></select>
+        </label>
+        <label class="field">
+          <span>Voice for women</span>
+          <select id="voice-f"></select>
+        </label>
+        <label class="field">
+          <span>Speaking speed <output id="rate-out"></output></span>
+          <input id="rate-input" type="range" min="0.7" max="1.4" step="0.05" />
+        </label>
+        <label class="field">
+          <span>Phone call: wait after you stop talking <output id="pause-out"></output></span>
+          <input id="pause-input" type="range" min="800" max="3500" step="100" />
+          <small>Longer gives you more time to pause mid-thought before your turn is sent.</small>
+        </label>
+        <button type="button" class="btn small" id="test-voice">Test voices</button>
+      </fieldset>
+
+      <fieldset>
+        <legend>Your data</legend>
+        <p class="note">Practice history is saved in this browser only.</p>
+        <button type="button" class="btn small danger" id="clear-history">Clear practice history</button>
+      </fieldset>
+
+      <div class="start-row">
+        <button type="submit" class="btn primary">Save</button>
+      </div>
+    </form>
+  </main>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

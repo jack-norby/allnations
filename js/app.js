@@ -1,0 +1,650 @@
+import { WORLDVIEWS, RELATIONSHIPS, DIFFICULTIES, GROUP_ORDER, pick, makePerson } from "./personas.js";
+import { personaSystemPrompt, KICKOFF, coachSystemPrompt, transcriptForCoach } from "./prompts.js";
+import { chat, parseJSON, PROVIDERS, CLAUDE_MODELS, LLMError } from "./llm.js";
+import { Listener, canListen, canSpeak, speak, stopSpeaking, pickVoice, englishVoices, onVoicesReady, unlockSpeech } from "./voice.js";
+
+// ── Storage ────────────────────────────────────────────────────────────────
+const store = {
+  get(key, fallback) {
+    try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
+  },
+  set(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { toast("Couldn’t save (storage full?)"); }
+  },
+};
+
+const DEFAULT_SETTINGS = {
+  provider: "gemini",
+  keys: {},
+  models: { gemini: "auto", openrouter: "openrouter/free", claude: "claude-opus-5-5" },
+  voiceM: "", voiceF: "", rate: 1, pauseMs: 1600, speak: true,
+};
+let settings = { ...DEFAULT_SETTINGS, ...store.get("ra.settings", {}) };
+settings.models = { ...DEFAULT_SETTINGS.models, ...settings.models };
+let selection = { worldviewId: "surprise", relationshipId: "coffee", difficultyId: "easy", mode: canListen ? "ptt" : "type", ...store.get("ra.selection", {}) };
+let history = store.get("ra.history", []);
+
+const saveSettings = () => { const { _geminiAuto, ...s } = settings; store.set("ra.settings", s); };
+const saveSelection = () => store.set("ra.selection", selection);
+const saveHistory = () => store.set("ra.history", history.slice(0, 100));
+
+// ── Small DOM helpers ──────────────────────────────────────────────────────
+const $ = (sel) => document.querySelector(sel);
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) if (c != null && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return el;
+}
+let toastTimer;
+function toast(text) {
+  const t = $("#toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 3500);
+}
+
+const VIEWS = ["home", "chat", "feedback", "history", "settings"];
+function show(name) {
+  for (const v of VIEWS) $(`#view-${v}`).hidden = v !== name;
+  window.scrollTo(0, 0);
+  if (name === "home") renderHome();
+  if (name === "history") renderHistory();
+  if (name === "settings") renderSettings();
+}
+document.addEventListener("click", (e) => {
+  const go = e.target.closest("[data-go]");
+  if (go) show(go.dataset.go);
+});
+
+const byId = (list, id) => list.find((x) => x.id === id);
+
+// Shift the background light to match the worldview family.
+function setTint(worldviewId) {
+  const group = byId(WORLDVIEWS, worldviewId)?.group;
+  if (group) document.body.dataset.tint = group;
+  else delete document.body.dataset.tint;
+}
+
+// ── Home / setup ───────────────────────────────────────────────────────────
+function renderHome() {
+  $("#setup-banner").hidden = !!settings.keys[settings.provider];
+  setTint(selection.worldviewId);
+
+  const last = history.find((r) => r.feedback?.focus);
+  const lf = $("#last-focus");
+  lf.hidden = !last;
+  if (last) lf.replaceChildren(h("strong", {}, "Last time’s focus: "), last.feedback.focus);
+
+  // Worldviews, grouped
+  const list = $("#worldview-list");
+  list.replaceChildren();
+  const wvButton = (id, label, blurb, extra = "") =>
+    h("button", {
+      class: `wv ${extra}`, "aria-pressed": String(selection.worldviewId === id),
+      onclick: () => { selection.worldviewId = id; saveSelection(); renderHome(); },
+    }, h("strong", {}, label), h("span", {}, blurb));
+  list.append(h("div", { class: "grid" }, wvButton("surprise", "Surprise me", "Random worldview and person", "surprise")));
+  for (const group of GROUP_ORDER) {
+    list.append(h("div", { class: "group-label" }, group));
+    list.append(h("div", { class: "grid" }, WORLDVIEWS.filter((w) => w.group === group).map((w) => wvButton(w.id, w.label, w.blurb))));
+  }
+
+  $("#relationship-list").replaceChildren(
+    ...RELATIONSHIPS.map((r) => h("button", {
+      class: "chip", "aria-pressed": String(selection.relationshipId === r.id),
+      onclick: () => { selection.relationshipId = r.id; saveSelection(); renderHome(); },
+    }, r.label)),
+  );
+
+  $("#difficulty-list").replaceChildren(
+    ...DIFFICULTIES.map((d) => h("button", {
+      class: "seg", "aria-pressed": String(selection.difficultyId === d.id),
+      onclick: () => { selection.difficultyId = d.id; saveSelection(); renderHome(); },
+    }, h("strong", {}, d.label), h("span", {}, d.hint))),
+  );
+
+  for (const btn of document.querySelectorAll("#mode-list .mode")) {
+    const m = btn.dataset.mode;
+    btn.disabled = m !== "type" && !canListen;
+    btn.setAttribute("aria-pressed", String(selection.mode === m));
+    btn.onclick = () => { selection.mode = m; saveSelection(); renderHome(); };
+  }
+  const note = $("#voice-support-note");
+  note.hidden = canListen;
+  note.textContent = "Voice input isn’t supported in this browser. Use Chrome, Edge or Safari to talk out loud; typing works everywhere.";
+}
+
+$("#start-btn").addEventListener("click", () => {
+  if (!settings.keys[settings.provider]) {
+    toast("First, add a free AI key in Settings.");
+    show("settings");
+    return;
+  }
+  unlockSpeech();
+  startConversation();
+});
+
+// ── Conversation ───────────────────────────────────────────────────────────
+let session = null;
+let callActive = false;
+let interimEl = null;
+
+const listener = new Listener({
+  onInterim: (text) => showInterim(text),
+  onFinal: (text) => { clearInterim(); sendUser(text); },
+  onState: () => updateMicUI(),
+  onError: (msg) => { callActive = false; clearInterim(); updateMicUI(); toast(msg); },
+});
+
+function startConversation({ worldviewId } = {}) {
+  const wvId = worldviewId || selection.worldviewId;
+  const worldview = wvId === "surprise" ? pick(WORLDVIEWS) : byId(WORLDVIEWS, wvId);
+  const relationship = byId(RELATIONSHIPS, selection.relationshipId) || RELATIONSHIPS[0];
+  const difficulty = byId(DIFFICULTIES, selection.difficultyId) || DIFFICULTIES[0];
+  const person = makePerson(worldview);
+  session = {
+    id: Date.now().toString(36),
+    startedAt: new Date().toISOString(),
+    worldview, relationship, difficulty, person,
+    mode: selection.mode,
+    messages: [{ role: "user", text: KICKOFF, hidden: true }],
+    busy: false,
+  };
+  session.system = personaSystemPrompt(session);
+  callActive = false;
+  setTint(worldview.id);
+
+  $("#chat-avatar").textContent = person.name[0];
+  $("#chat-name").textContent = person.name;
+  $("#chat-sub").textContent = `${worldview.label} · ${relationship.label} · ${difficulty.label}`;
+  $("#speaker-toggle").setAttribute("aria-pressed", String(settings.speak));
+  $("#voice-row").hidden = session.mode === "type";
+  $("#text-input").value = "";
+  $("#text-input").placeholder = session.mode === "type" ? "Type your reply…" : "Or type a reply…";
+
+  const msgs = $("#messages");
+  msgs.replaceChildren(h("div", { class: "scene" }, relationship.scene(`${person.name} (${person.age})`) + ` ${person.gender === "m" ? "He" : "She"}’s ${aOrAn(worldview.label)} ${worldview.label}.`));
+  show("chat");
+  updateMicUI();
+  requestReply();
+}
+
+function aOrAn(word) { return /^[aeiou]/i.test(word) ? "an" : "a"; }
+
+function addBubble(role, text) {
+  const el = h("div", { class: `msg ${role === "user" ? "me" : "them"}` }, text);
+  $("#messages").append(el);
+  scrollDown();
+  return el;
+}
+function scrollDown() { const m = $("#messages"); m.scrollTop = m.scrollHeight; }
+
+function showInterim(text) {
+  if (!text) return;
+  if (!interimEl) { interimEl = h("div", { class: "msg me interim" }); $("#messages").append(interimEl); }
+  interimEl.textContent = text;
+  scrollDown();
+}
+function clearInterim() { interimEl?.remove(); interimEl = null; }
+
+function setStatus(text, onclick) {
+  const s = $("#status");
+  s.textContent = text || "";
+  s.style.cursor = onclick ? "pointer" : "";
+  s.onclick = onclick || null;
+}
+
+function sendUser(text) {
+  text = text.trim();
+  if (!text || !session) return;
+  if (session.busy) { toast("Hang on, they’re still replying."); return; }
+  stopSpeaking();
+  session.messages.push({ role: "user", text });
+  addBubble("user", text);
+  requestReply();
+}
+
+// Merge back-to-back turns from the same side (e.g. after a failed reply).
+function apiMessages() {
+  const out = [];
+  for (const m of session.messages) {
+    const last = out[out.length - 1];
+    if (last && last.role === m.role) last.text += "\n\n" + m.text;
+    else out.push({ role: m.role, text: m.text });
+  }
+  return out;
+}
+
+function cleanReply(text, name) {
+  return text
+    .replace(/\*[^*]{1,80}\*/g, "")            // *smiles* style actions
+    .replace(/\([^)]*(smiles|laughs|pauses|sighs|nods)[^)]*\)/gi, "")
+    .replace(new RegExp(`^\\s*${name}\\s*:\\s*`, "i"), "")
+    .replace(/^"(.*)"$/s, "$1")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+}
+
+async function requestReply() {
+  const s = session;
+  s.busy = true;
+  updateMicUI();
+  setStatus(`${s.person.name} is thinking…`);
+  const typing = h("div", { class: "msg them typing" }, h("i"), h("i"), h("i"));
+  $("#messages").append(typing);
+  scrollDown();
+  try {
+    const raw = await chat(settings, { system: s.system, messages: apiMessages(), purpose: "chat" });
+    if (session !== s) return;
+    const text = cleanReply(raw, s.person.name) || raw;
+    typing.remove();
+    s.messages.push({ role: "assistant", text });
+    addBubble("assistant", text);
+    s.busy = false;
+    await speakReply(text);
+  } catch (err) {
+    if (session !== s) return;
+    typing.remove();
+    s.busy = false;
+    const friendly = err instanceof LLMError ? err.friendly : "Something went wrong.";
+    console.error(err);
+    const errEl = h("div", { class: "msg error" }, friendly + " ",
+      h("button", { class: "btn small", onclick: () => { errEl.remove(); requestReply(); } }, "Try again"));
+    $("#messages").append(errEl);
+    scrollDown();
+    setStatus("");
+    updateMicUI();
+    return;
+  }
+  if (session !== s) return;
+  afterReply();
+}
+
+async function speakReply(text) {
+  if (!settings.speak || !canSpeak) return;
+  const voice = pickVoice(session.person.gender, session.person.gender === "m" ? settings.voiceM : settings.voiceF);
+  const avatar = $("#chat-avatar");
+  avatar.classList.add("speaking");
+  setStatus(
+    session.mode === "call" ? `${session.person.name} is talking. Tap here to interrupt.` : `${session.person.name} is talking. Tap here to skip.`,
+    () => stopSpeaking(),
+  );
+  updateMicUI(true);
+  await speak(text, { voice, rate: settings.rate });
+  avatar.classList.remove("speaking");
+}
+
+function afterReply() {
+  setStatus("");
+  if (session.mode === "call" && callActive) listener.start("call");
+  updateMicUI();
+}
+
+function updateMicUI(speaking = false) {
+  if (!session) return;
+  const mic = $("#mic-btn");
+  const label = $("#mic-label");
+  mic.classList.remove("live", "in-call", "held");
+  const listening = listener.active;
+  if (session.mode === "ptt") {
+    mic.setAttribute("aria-label", "Hold to talk");
+    if (listening) { mic.classList.add("live", "held"); label.textContent = "Listening… release to send"; }
+    else label.textContent = matchMedia("(pointer: fine)").matches ? "Hold to talk (or hold Space)" : "Hold to talk";
+  } else if (session.mode === "call") {
+    if (!callActive) { label.textContent = "Tap to start the call"; mic.setAttribute("aria-label", "Start call"); }
+    else {
+      mic.classList.add(listening ? "live" : "in-call");
+      mic.setAttribute("aria-label", "End call");
+      label.textContent = listening ? "Listening… (tap to end call)" : "On the call (tap to end)";
+      if (listening) setStatus("Your turn. Just talk.");
+    }
+  }
+  if (session.busy && !speaking) label.textContent = session.mode === "call" && callActive ? "On the call (tap to end)" : "Wait for their reply…";
+}
+
+// Push-to-talk: hold the mic button or the space bar.
+const mic = $("#mic-btn");
+mic.addEventListener("contextmenu", (e) => e.preventDefault());
+mic.addEventListener("pointerdown", (e) => {
+  if (!session) return;
+  if (session.mode === "ptt") {
+    e.preventDefault();
+    mic.setPointerCapture?.(e.pointerId);
+    pttDown();
+  }
+});
+const pttUp = () => { if (session?.mode === "ptt" && listener.active) listener.release(); updateMicUI(); };
+mic.addEventListener("pointerup", pttUp);
+mic.addEventListener("pointercancel", pttUp);
+mic.addEventListener("click", () => {
+  if (session?.mode !== "call") return;
+  if (callActive) {
+    callActive = false;
+    listener.stop();
+    clearInterim();
+    setStatus("Call paused. Tap the button to keep talking.");
+  } else {
+    callActive = true;
+    stopSpeaking();
+    if (!session.busy) listener.start("call");
+  }
+  updateMicUI();
+});
+
+function pttDown() {
+  if (session.busy) { toast("Wait for their reply first."); return; }
+  stopSpeaking();
+  setStatus("");
+  listener.start("ptt");
+  updateMicUI();
+}
+
+let spaceHeld = false;
+document.addEventListener("keydown", (e) => {
+  if (e.code !== "Space" || e.repeat || $("#view-chat").hidden || session?.mode !== "ptt") return;
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+  e.preventDefault();
+  spaceHeld = true;
+  pttDown();
+});
+document.addEventListener("keyup", (e) => {
+  if (e.code !== "Space" || !spaceHeld) return;
+  spaceHeld = false;
+  pttUp();
+});
+
+$("#text-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const input = $("#text-input");
+  if (session?.busy) { toast("Hang on, they’re still replying."); return; }
+  const text = input.value;
+  input.value = "";
+  if (callActive) listener.pause();
+  sendUser(text);
+});
+
+$("#speaker-toggle").addEventListener("click", () => {
+  settings.speak = !settings.speak;
+  saveSettings();
+  $("#speaker-toggle").setAttribute("aria-pressed", String(settings.speak));
+  if (!settings.speak) stopSpeaking();
+  toast(settings.speak ? "Replies will be read aloud." : "Replies won’t be read aloud.");
+});
+
+function userTurns() { return session ? session.messages.filter((m) => m.role === "user" && !m.hidden).length : 0; }
+
+function endConversation() {
+  callActive = false;
+  listener.stop();
+  stopSpeaking();
+  clearInterim();
+}
+
+$("#chat-back").addEventListener("click", () => {
+  if (userTurns() > 0 && !confirm("Leave this conversation without getting feedback?")) return;
+  endConversation();
+  session = null;
+  show("home");
+});
+
+$("#finish-btn").addEventListener("click", () => {
+  if (!session) return;
+  const turns = userTurns();
+  if (turns === 0) { toast("Say something first!"); return; }
+  if (turns < 3 && !confirm("That was a short conversation. Get feedback anyway?")) return;
+  endConversation();
+  runCoach(session);
+});
+
+// ── Coaching ───────────────────────────────────────────────────────────────
+async function runCoach(s) {
+  show("feedback");
+  const body = $("#feedback-body");
+  body.replaceChildren(h("div", { class: "loading" }, h("div", { class: "spinner" }), "Your coach is reviewing the conversation…"));
+  const record = {
+    id: s.id,
+    date: s.startedAt,
+    worldviewId: s.worldview.id,
+    worldview: s.worldview.label,
+    relationship: s.relationship.label,
+    relationshipId: s.relationship.id,
+    difficulty: s.difficulty.label,
+    difficultyId: s.difficulty.id,
+    mode: s.mode,
+    person: s.person,
+    messages: s.messages.filter((m) => !m.hidden).map(({ role, text }) => ({ role, text })),
+    feedback: null,
+  };
+  try {
+    const raw = await chat(settings, {
+      system: coachSystemPrompt(),
+      messages: [{ role: "user", text: transcriptForCoach(s) }],
+      json: true,
+      purpose: "coach",
+    });
+    record.feedback = parseJSON(raw);
+    if (!record.feedback) throw new LLMError("bad json", { friendly: "The coach’s reply couldn’t be read. Try again." });
+  } catch (err) {
+    console.error(err);
+    body.replaceChildren(
+      h("div", { class: "loading" },
+        h("p", {}, err instanceof LLMError ? err.friendly : "Something went wrong getting feedback."),
+        h("div", { class: "fb-actions" },
+          h("button", { class: "btn primary", onclick: () => runCoach(s) }, "Try again"),
+          h("button", { class: "btn", onclick: () => { saveRecord(record); show("home"); } }, "Save without feedback"),
+        ),
+      ),
+    );
+    return;
+  }
+  saveRecord(record);
+  renderFeedback(record, true);
+}
+
+function saveRecord(record) {
+  history = [record, ...history.filter((r) => r.id !== record.id)];
+  saveHistory();
+}
+
+function pips(n) {
+  n = Math.max(0, Math.min(5, Math.round(Number(n) || 0)));
+  return h("div", { class: "pips", "aria-label": `${n} out of 5` }, "●".repeat(n), h("span", { class: "off" }, "●".repeat(5 - n)));
+}
+
+function fmtDate(iso) {
+  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+function renderFeedback(record, fresh = false) {
+  setTint(record.worldviewId);
+  const f = record.feedback || {};
+  const list = (items) => h("ul", {}, (items || []).map((t) => h("li", {}, t)));
+  const card = (dot, title, ...content) => h("section", { class: "card" }, h("h3", {}, h("span", { class: `dot ${dot}` }), title), ...content);
+
+  const parts = [
+    h("div", { class: "fb-head" },
+      h("h2", { style: "margin:0 0 2px" }, `Conversation with ${record.person.name}`),
+      h("div", { class: "meta" }, `${record.worldview} · ${record.relationship} · ${record.difficulty} · ${fmtDate(record.date)}`)),
+  ];
+  if (!record.feedback) {
+    parts.push(h("p", { class: "note" }, "No coaching was saved for this conversation."));
+  } else {
+    parts.push(h("section", { class: "card" }, h("p", { class: "summary", style: "margin:0" }, f.summary || "")));
+    if (f.scores) {
+      const labels = { listening: "Listening", clarity: "Clarity", answers: "Answers", grace: "Gentleness" };
+      parts.push(h("section", { class: "card" }, h("div", { class: "scores" },
+        Object.entries(labels).map(([k, l]) => h("div", { class: "score" }, pips(f.scores[k]), h("div", { class: "lbl" }, l))))));
+    }
+    if (f.strengths?.length) parts.push(card("good", "What went well", list(f.strengths)));
+    if (f.growth?.length) parts.push(card("grow", "To work on", list(f.growth)));
+    if (f.missed?.length) parts.push(card("miss", "Moments to try differently",
+      f.missed.map((m) => h("div", { class: "missed" }, h("div", { class: "q" }, `“${m.moment}”`), h("div", { class: "a" }, m.suggestion)))));
+    if (f.scriptures?.length) parts.push(card("word", "Scripture to study",
+      h("ul", {}, f.scriptures.map((s) => h("li", {}, h("strong", {}, s.ref), s.why ? ` — ${s.why}` : "")))));
+    if (f.focus) parts.push(h("section", { class: "card focus" }, h("h3", {}, "Focus for next time"), h("p", {}, f.focus)));
+  }
+  parts.push(h("details", { class: "card transcript" }, h("summary", {}, "Transcript"),
+    record.messages.map((m) => h("div", { class: "line" }, h("b", {}, m.role === "user" ? "You: " : `${record.person.name}: `), m.text))));
+  parts.push(h("div", { class: "fb-actions" },
+    h("button", { class: "btn primary", onclick: () => {
+      selection.relationshipId = record.relationshipId || selection.relationshipId;
+      selection.difficultyId = record.difficultyId || selection.difficultyId;
+      unlockSpeech();
+      startConversation({ worldviewId: record.worldviewId });
+    } }, `Practice again: ${record.worldview}`),
+    h("button", { class: "btn", onclick: () => show("home") }, "New conversation"),
+    fresh ? null : h("button", { class: "btn", onclick: () => show("history") }, "Back to history"),
+  ));
+  $("#feedback-body").replaceChildren(...parts);
+}
+
+// ── History ────────────────────────────────────────────────────────────────
+function renderHistory() {
+  const body = $("#history-body");
+  if (!history.length) {
+    body.replaceChildren(h("div", { class: "empty" }, "No conversations yet. Your practice will show up here."));
+    return;
+  }
+  const kinds = new Set(history.map((r) => r.worldviewId));
+  const counts = {};
+  for (const r of history) counts[r.worldview] = (counts[r.worldview] || 0) + 1;
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  body.replaceChildren(
+    h("p", { class: "hist-stats" },
+      `${history.length} conversation${history.length === 1 ? "" : "s"} · ${kinds.size} worldview${kinds.size === 1 ? "" : "s"}` +
+      (history.length > 2 ? ` · most practiced: ${top[0]}` : "")),
+    ...history.map((r) => h("button", { class: "hist-item", onclick: () => { show("feedback"); renderFeedback(r); } },
+      h("div", { class: "t" }, `${r.person.name} · ${r.worldview}`),
+      h("div", { class: "m" }, `${fmtDate(r.date)} · ${r.relationship} · ${r.difficulty}`),
+      r.feedback?.focus ? h("div", { class: "f" }, `Focus: ${r.feedback.focus}`) : null,
+    )),
+  );
+}
+
+// ── Settings ───────────────────────────────────────────────────────────────
+let draftProvider = settings.provider;
+const draftKeys = {};
+
+function renderSettings() {
+  draftProvider = settings.provider;
+  Object.assign(draftKeys, settings.keys);
+  $("#provider-list").replaceChildren(
+    ...Object.entries(PROVIDERS).map(([id, p]) => h("label", {},
+      h("input", { type: "radio", name: "provider", value: id, checked: id === draftProvider, onchange: () => { stashKey(); draftProvider = id; renderProviderFields(); } }),
+      h("div", {}, h("strong", {}, p.label), h("small", {}, p.keyHint)))),
+  );
+  renderProviderFields();
+  renderVoiceFields();
+  $("#test-result").textContent = "";
+}
+
+function stashKey() { draftKeys[draftProvider] = $("#key-input").value.trim(); stashModel(); }
+function stashModel() {
+  const sel = $("#model-select"), inp = $("#model-input");
+  settings.models[draftProvider] = (draftProvider === "claude" ? sel.value : inp.value.trim()) || DEFAULT_SETTINGS.models[draftProvider];
+}
+
+function renderProviderFields() {
+  const p = PROVIDERS[draftProvider];
+  $("#key-input").value = draftKeys[draftProvider] || "";
+  $("#key-hint").replaceChildren("Get a key: ", h("a", { href: p.keyUrl, target: "_blank", rel: "noopener" }, p.keyUrl.replace(/^https:\/\//, "")));
+  const sel = $("#model-select"), inp = $("#model-input");
+  if (draftProvider === "claude") {
+    sel.hidden = false; inp.hidden = true;
+    sel.replaceChildren(...CLAUDE_MODELS.map((m) => h("option", { value: m.id, selected: settings.models.claude === m.id }, m.label)));
+    $("#model-hint").textContent = "Opus gives the most realistic conversations; Haiku costs the least.";
+  } else {
+    sel.hidden = true; inp.hidden = false;
+    inp.value = settings.models[draftProvider] || "";
+    $("#model-hint").textContent = draftProvider === "gemini"
+      ? "Leave as “auto” to use the newest free Flash model."
+      : "“openrouter/free” picks a free model automatically. You can enter any model ending in “:free”.";
+  }
+}
+
+function renderVoiceFields() {
+  const voices = englishVoices();
+  for (const [id, key] of [["#voice-m", "voiceM"], ["#voice-f", "voiceF"]]) {
+    $(id).replaceChildren(
+      h("option", { value: "" }, "Automatic"),
+      ...voices.map((v) => h("option", { value: v.name, selected: settings[key] === v.name }, `${v.name} (${v.lang})`)),
+    );
+  }
+  $("#rate-input").value = settings.rate;
+  $("#rate-out").textContent = `${Number(settings.rate).toFixed(2)}×`;
+  $("#pause-input").value = settings.pauseMs;
+  $("#pause-out").textContent = `${(settings.pauseMs / 1000).toFixed(1)}s`;
+}
+onVoicesReady(() => { if (!$("#view-settings").hidden) renderVoiceFields(); });
+
+$("#rate-input").addEventListener("input", (e) => ($("#rate-out").textContent = `${Number(e.target.value).toFixed(2)}×`));
+$("#pause-input").addEventListener("input", (e) => ($("#pause-out").textContent = `${(e.target.value / 1000).toFixed(1)}s`));
+$("#key-show").addEventListener("click", () => {
+  const k = $("#key-input");
+  k.type = k.type === "password" ? "text" : "password";
+  $("#key-show").textContent = k.type === "password" ? "Show" : "Hide";
+});
+
+function readSettingsForm() {
+  stashKey();
+  settings.provider = draftProvider;
+  settings.keys = { ...draftKeys };
+  settings._geminiAuto = null;
+  settings.voiceM = $("#voice-m").value;
+  settings.voiceF = $("#voice-f").value;
+  settings.rate = Number($("#rate-input").value);
+  settings.pauseMs = Number($("#pause-input").value);
+  listener.pauseMs = settings.pauseMs;
+}
+
+$("#settings-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  readSettingsForm();
+  saveSettings();
+  toast("Settings saved.");
+  show("home");
+});
+
+$("#test-ai").addEventListener("click", async () => {
+  readSettingsForm();
+  const out = $("#test-result");
+  out.className = "test-result";
+  out.textContent = "Testing…";
+  try {
+    const reply = await chat(settings, { system: "You are a connection test.", messages: [{ role: "user", text: "Reply with just the word: ready" }] });
+    out.className = "test-result ok";
+    out.textContent = `Connected ✓ (${reply.slice(0, 40)})`;
+    saveSettings();
+  } catch (err) {
+    console.error(err);
+    out.className = "test-result bad";
+    out.textContent = err instanceof LLMError ? err.friendly : "Failed. Check the key.";
+  }
+});
+
+$("#test-voice").addEventListener("click", async () => {
+  readSettingsForm();
+  unlockSpeech();
+  await speak("Hi, I'm one of the men you might talk with.", { voice: pickVoice("m", settings.voiceM), rate: settings.rate });
+  await speak("And I'm one of the women you might talk with.", { voice: pickVoice("f", settings.voiceF), rate: settings.rate });
+});
+
+$("#clear-history").addEventListener("click", () => {
+  if (!history.length) { toast("No history to clear."); return; }
+  if (!confirm(`Delete all ${history.length} saved conversations? This can’t be undone.`)) return;
+  history = [];
+  saveHistory();
+  toast("Practice history cleared.");
+});
+
+// ── Boot ───────────────────────────────────────────────────────────────────
+listener.pauseMs = settings.pauseMs;
+if (!canListen && selection.mode !== "type") selection.mode = "type";
+show("home");

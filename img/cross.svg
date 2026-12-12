@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 280">
+  <!-- A chunky, hand-carved cross covered in gold leaf, worn in places. -->
+  <defs>
+    <linearGradient id="leaf" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#a87414"/>
+      <stop offset=".18" stop-color="#e9b840"/>
+      <stop offset=".34" stop-color="#c98f1f"/>
+      <stop offset=".5" stop-color="#f6d77a"/>
+      <stop offset=".64" stop-color="#d29b2c"/>
+      <stop offset=".8" stop-color="#efc251"/>
+      <stop offset="1" stop-color="#946112"/>
+    </linearGradient>
+    <filter id="gild" x="-10%" y="-8%" width="120%" height="116%">
+      <!-- carved, slightly uneven edges -->
+      <feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="3" seed="4" result="warp"/>
+      <feDisplacementMap in="SourceGraphic" in2="warp" scale="7" xChannelSelector="R" yChannelSelector="G" result="shape"/>
+      <!-- crinkled leaf: creases shaded, ridges catching light -->
+      <feTurbulence type="fractalNoise" baseFrequency="0.05" numOctaves="3" seed="12" result="bump"/>
+      <feDiffuseLighting in="bump" surfaceScale="3.5" diffuseConstant="1.15" lighting-color="#ffffff" result="diff">
+        <feDistantLight azimuth="235" elevation="55"/>
+      </feDiffuseLighting>
+      <feComposite in="shape" in2="diff" operator="arithmetic" k1="1.05" k2="0" k3="0" k4="0" result="shaded"/>
+      <feSpecularLighting in="bump" surfaceScale="5" specularConstant=".8" specularExponent="28" lighting-color="#fff1c4" result="spec">
+        <feDistantLight azimuth="235" elevation="50"/>
+      </feSpecularLighting>
+      <feComposite in="spec" in2="shape" operator="in" result="specIn"/>
+      <feComposite in="shaded" in2="specIn" operator="arithmetic" k1="0" k2="1" k3=".35" k4="0" result="lit"/>
+      <!-- a few worn patches where the red-brown base shows through -->
+      <feTurbulence type="fractalNoise" baseFrequency="0.07" numOctaves="4" seed="9" result="wear"/>
+      <feColorMatrix in="wear" type="matrix" values="0 0 0 0 .36  0 0 0 0 .19  0 0 0 0 .08  -12 0 0 0 4.05" result="bole"/>
+      <feComposite in="bole" in2="shape" operator="in" result="boleIn"/>
+      <feMerge><feMergeNode in="lit"/><feMergeNode in="boleIn"/></feMerge>
+    </filter>
+  </defs>
+  <path filter="url(#gild)" fill="url(#leaf)" stroke="#7a5414" stroke-width="2.5" stroke-linejoin="round"
+    d="M71 15 Q71 8 78 8 L123 9 Q130 9 130 16 L131 66 L181 67 Q188 67 188 74 L187 117 Q187 124 180 124 L130 125 L129 265 Q129 272 122 272 L78 271 Q71 271 71 264 L70 125 L19 124 Q12 124 12 117 L13 74 Q13 67 20 67 L70 66 Z"/>
+</svg>

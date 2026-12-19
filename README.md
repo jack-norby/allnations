@@ -62,7 +62,9 @@ Pick a worldview, setting and difficulty, then tap **Share this scenario**. The 
 
 ## Install it like an app
 
-On iPhone, open the site in Safari, tap Share, then **Add to Home Screen**. On Android or desktop Chrome, tap **Install** on the home page. It opens full-screen with the gold-cross icon. If the microphone doesn't work from the home-screen icon on an iPhone, open it in Safari instead.
+On iPhone, open the site in Safari, tap Share, then **Add to Home Screen**. On Android or desktop Chrome, tap **Install** on the home page. It opens full-screen with the gold-cross icon.
+
+iPhones don't allow the browser's built-in speech recognition in home-screen apps, so there All Nations records your voice and has Gemini write down what you said. That needs a Gemini key (even if you chat with OpenRouter or Claude) and uses one extra free request per turn. In Safari itself, the built-in recognition is used.
 
 ## Run it on your computer
 

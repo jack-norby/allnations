@@ -126,6 +126,196 @@ export class Listener {
   }
 }
 
+// ── Recording (for iPhone home-screen apps) ───────────────────────────────
+// Apple doesn't give home-screen web apps the speech recognition above: the
+// button lights up but no words ever arrive. So there we record the voice
+// ourselves and hand it to `transcribe` (Gemini) to write down.
+// Same interface as Listener: start(mode), release(), pause(), stop(), active.
+const AC = window.AudioContext || window.webkitAudioContext;
+export const canRecord = !!(navigator.mediaDevices?.getUserMedia && AC);
+
+export class Recorder {
+  constructor({ onInterim, onFinal, onState, onError, onNotice, onStatus, transcribe, pauseMs = 1600 }) {
+    Object.assign(this, { onInterim, onFinal, onState, onError, onNotice, onStatus, transcribe, pauseMs });
+    this.active = false;
+    this.mode = "ptt";
+    this.capturing = false;
+    this.busy = false; // writing down the last recording
+  }
+
+  start(mode) {
+    if (this.busy) { this.onNotice?.("One moment, still writing down what you said…"); return; }
+    this.mode = mode;
+    this.active = true;
+    this._reset();
+    // iPhones only let audio start during a tap, so wake the audio engine right away.
+    this.ctx = this.ctx || new AC();
+    if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
+    this.onState?.("listening");
+    this._open().then(() => {
+      if (!this.active) { if (this.mode === "ptt") this._close(); return; } // let go before the mic was ready
+      if (this.ctx.state !== "running") {
+        this.active = false;
+        this._close();
+        this.onError?.("Tap the microphone button to keep talking.");
+        return;
+      }
+      this.capturing = true;
+      if (this.mode === "ptt") this.onInterim?.("…");
+    }).catch((err) => {
+      this.active = false;
+      this.onState?.("idle");
+      this.onError?.(err?.name === "NotAllowedError"
+        ? "Microphone access was blocked. Allow the microphone for All Nations in your iPhone’s Settings, then try again."
+        : "Couldn’t turn on the microphone.");
+    });
+  }
+
+  // Push-to-talk: finished holding the button.
+  release() {
+    if (!this.active) return;
+    this.active = false;
+    this.capturing = false;
+    const samples = this._take();
+    this._close(); // let go of the mic between turns so replies play at full volume
+    this.onState?.("idle");
+    this._deliver(samples);
+  }
+
+  // Stop listening without sending (e.g. while the other person talks).
+  pause() {
+    this.active = false;
+    this.capturing = false;
+    this._reset();
+    if (this.mode !== "call") this._close();
+    this.onState?.("idle");
+  }
+
+  stop() {
+    this.pause();
+    this._close();
+  }
+
+  _reset() {
+    this.chunks = [];
+    this.pre = [];
+    this.heard = 0;
+    this.lastVoice = 0;
+    this.started = performance.now();
+  }
+
+  async _open() {
+    if (this.stream) return;
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    this.rate = this.ctx.sampleRate;
+    this.src = this.ctx.createMediaStreamSource(this.stream);
+    this.proc = this.ctx.createScriptProcessor(4096, 1, 1);
+    this.proc.onaudioprocess = (e) => this._onAudio(e.inputBuffer.getChannelData(0));
+    this.src.connect(this.proc);
+    this.proc.connect(this.ctx.destination); // silent; Safari only runs it when connected
+  }
+
+  _close() {
+    try { this.src?.disconnect(); this.proc?.disconnect(); } catch {}
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = this.src = this.proc = null;
+  }
+
+  _onAudio(data) {
+    if (!this.capturing) return;
+    const frame = new Float32Array(data);
+    if (this.mode === "ptt") {
+      this.chunks.push(frame);
+      if (this.chunks.length * 4096 > this.rate * 90) this.release(); // 90-second limit
+      return;
+    }
+    // Phone call: wait for speech, then send after a pause.
+    let sum = 0;
+    for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
+    const rms = Math.sqrt(sum / frame.length);
+    this.floor = this.floor == null ? rms : this.floor * 0.95 + Math.min(rms, this.floor * 2) * 0.05;
+    const now = performance.now();
+    const voiced = rms > Math.max(0.012, this.floor * 2.5);
+    if (voiced) { this.heard++; this.lastVoice = now; }
+    if (this.heard < 3) { // not talking yet: keep a short lead-in so the first word isn't clipped
+      this.pre.push(frame);
+      if (this.pre.length > 4) this.pre.shift();
+      if (!voiced) this.heard = 0;
+      return;
+    }
+    if (this.pre.length) { this.chunks.push(...this.pre); this.pre = []; this.onInterim?.("…"); }
+    this.chunks.push(frame);
+    const tooLong = this.chunks.length * 4096 > this.rate * 90;
+    if (now - this.lastVoice > this.pauseMs || tooLong) {
+      this.capturing = false;
+      this.active = false;
+      const samples = this._take();
+      this.onState?.("idle");
+      this._deliver(samples);
+    }
+  }
+
+  _take() {
+    const n = this.chunks.reduce((a, c) => a + c.length, 0);
+    const out = new Float32Array(n);
+    let o = 0;
+    for (const c of this.chunks) { out.set(c, o); o += c.length; }
+    this.chunks = [];
+    return out;
+  }
+
+  async _deliver(samples) {
+    if (samples.length < this.rate * 0.35) { // a tap, not speech
+      this.onInterim?.("");
+      if (this.mode === "ptt") this.onNotice?.("Hold the button while you talk, then let go.");
+      return;
+    }
+    this.busy = true;
+    this.onStatus?.("Writing down what you said…");
+    try {
+      const text = await this.transcribe(toWavBase64(samples, this.rate));
+      this.busy = false;
+      this.onStatus?.("");
+      if (text) this.onFinal?.(text);
+      else { this.onInterim?.(""); this.onNotice?.("I didn’t catch that. Try again."); this._again(); }
+    } catch (err) {
+      this.busy = false;
+      this.onStatus?.("");
+      this.onInterim?.("");
+      this.onNotice?.(err?.friendly || "Couldn’t hear that. Try again, or type instead.");
+      this._again();
+    }
+  }
+
+  // In a phone call, keep listening after a miss.
+  _again() { if (this.mode === "call" && this.stream) this.start("call"); }
+}
+
+// 16 kHz mono WAV, base64: small to send, and every Gemini model accepts it.
+function toWavBase64(samples, rate) {
+  const target = 16000;
+  const ratio = rate / target;
+  const n = Math.floor(samples.length / ratio);
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVE");
+  str(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, target, true); v.setUint32(28, target * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * ratio), b = Math.min(samples.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    for (let j = a; j < b; j++) sum += samples[j];
+    const x = Math.max(-1, Math.min(1, sum / Math.max(1, b - a)));
+    v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+  }
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
 // ── Speaking ───────────────────────────────────────────────────────────────
 const FEMALE_HINTS = /(samantha|victoria|karen|moira|tessa|fiona|zira|aria|jenny|ava|allison|susan|serena|female|woman|libby|sonia|natasha|google us english$|google uk english female)/i;
 const MALE_HINTS = /(alex|daniel|fred|tom|david|guy|mark|ryan|aaron|arthur|oliver|rishi|male|man\b|google uk english male)/i;

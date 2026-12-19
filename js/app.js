@@ -1,7 +1,7 @@
 import { WORLDVIEWS, RELATIONSHIPS, DIFFICULTIES, GROUP_ORDER, pick, makePerson } from "./personas.js";
 import { personaSystemPrompt, KICKOFF, coachSystemPrompt, transcriptForCoach } from "./prompts.js";
-import { chat, parseJSON, PROVIDERS, CLAUDE_MODELS, LLMError } from "./llm.js";
-import { Listener, canListen, canSpeak, speak, speakStream, splitSentences, stopSpeaking, pickVoice, englishVoices, onVoicesReady, unlockSpeech } from "./voice.js";
+import { chat, parseJSON, PROVIDERS, CLAUDE_MODELS, LLMError, transcribeAudio } from "./llm.js";
+import { Listener, Recorder, canListen, canRecord, canSpeak, speak, speakStream, splitSentences, stopSpeaking, pickVoice, englishVoices, onVoicesReady, unlockSpeech } from "./voice.js";
 
 // ── Storage ────────────────────────────────────────────────────────────────
 const store = {
@@ -21,7 +21,14 @@ const DEFAULT_SETTINGS = {
 };
 let settings = { ...DEFAULT_SETTINGS, ...store.get("ra.settings", {}) };
 settings.models = { ...DEFAULT_SETTINGS.models, ...settings.models };
-let selection = { worldviewId: "surprise", relationshipId: "coffee", difficultyId: "easy", mode: canListen ? "ptt" : "type", ...store.get("ra.selection", {}) };
+// iPhone home-screen apps don't get the browser's speech recognition, so there
+// (and in browsers without it) the app records your voice and Gemini writes it down.
+const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const useRecorder = canRecord && (!canListen || (isIOS && standalone));
+const canTalk = useRecorder || canListen;
+
+let selection = { worldviewId: "surprise", relationshipId: "coffee", difficultyId: "easy", mode: canTalk ? "ptt" : "type", ...store.get("ra.selection", {}) };
 let history = store.get("ra.history", []);
 
 const saveSettings = () => { const { _geminiAuto, _geminiNoThinkCfg, ...s } = settings; store.set("ra.settings", s); };
@@ -115,12 +122,12 @@ function renderHome() {
 
   for (const btn of document.querySelectorAll("#mode-list .mode")) {
     const m = btn.dataset.mode;
-    btn.disabled = m !== "type" && !canListen;
+    btn.disabled = m !== "type" && !canTalk;
     btn.setAttribute("aria-pressed", String(selection.mode === m));
     btn.onclick = () => { selection.mode = m; saveSelection(); renderHome(); };
   }
   const note = $("#voice-support-note");
-  note.hidden = canListen;
+  note.hidden = canTalk;
   note.textContent = "Voice input isn’t supported in this browser. Use Chrome, Edge or Safari to talk out loud; typing works everywhere.";
 }
 
@@ -186,8 +193,6 @@ $("#share-btn").addEventListener("click", async () => {
 });
 
 // ── Install to home screen ────────────────────────────────────────────────
-const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 let installPrompt = null;
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
@@ -219,11 +224,15 @@ let callActive = false;
 let isSpeaking = false;
 let interimEl = null;
 
-const listener = new Listener({
-  onInterim: (text) => showInterim(text),
+const listener = new (useRecorder ? Recorder : Listener)({
+  onInterim: (text) => (text ? showInterim(text) : clearInterim()),
   onFinal: (text) => { clearInterim(); sendUser(text); },
   onState: () => updateMicUI(),
   onError: (msg) => { callActive = false; clearInterim(); updateMicUI(); toast(msg); },
+  // Recorder only:
+  onNotice: (msg) => toast(msg),
+  onStatus: (text) => setStatus(text),
+  transcribe: (wav) => transcribeAudio(settings, wav),
 });
 
 // ── Unfinished conversation, saved after every message ─────────────────────
@@ -250,7 +259,7 @@ function rebuildSession(saved) {
     relationship: byId(RELATIONSHIPS, saved.relationshipId) || RELATIONSHIPS[0],
     difficulty: byId(DIFFICULTIES, saved.difficultyId) || DIFFICULTIES[0],
     person: saved.person,
-    mode: saved.mode === "type" || canListen ? saved.mode || "type" : "type",
+    mode: saved.mode === "type" || canTalk ? saved.mode || "type" : "type",
     messages: saved.messages.map((m) => ({ ...m })),
     busy: false,
   };
@@ -938,7 +947,7 @@ $("#clear-history").addEventListener("click", () => {
 
 // ── Boot ───────────────────────────────────────────────────────────────────
 listener.pauseMs = settings.pauseMs;
-if (!canListen && selection.mode !== "type") selection.mode = "type";
+if (!canTalk && selection.mode !== "type") selection.mode = "type";
 const fromLink = applyScenarioLink();
 show("home");
 if (fromLink) {

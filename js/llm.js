@@ -162,14 +162,14 @@ export async function discoverGeminiModel(key) { return (await discoverGeminiMod
 // Turn "thinking" down for live conversation: it adds seconds to every reply.
 // Flash-Lite already thinks very little, so it's left alone.
 function geminiThinking(model, purpose) {
-  if (purpose !== "chat" || /lite/.test(model)) return null;
+  if ((purpose !== "chat" && purpose !== "transcribe") || /lite/.test(model)) return null;
   const v = parseFloat(model.match(/^gemini-([\d.]+)/)?.[1] || "0");
   if (v >= 3) return { thinkingLevel: "low" };
   if (v >= 2.5 && /flash/.test(model)) return { thinkingBudget: 0 };
   return null;
 }
 
-async function geminiChat(settings, { system, messages, json, purpose, onText, timeout }) {
+async function geminiChat(settings, { system, messages, json, purpose, onText, timeout, temperature }) {
   const key = settings.keys.gemini;
   const auto = !settings.models?.gemini || settings.models.gemini === "auto";
   if (auto && !settings._geminiAuto?.length) settings._geminiAuto = await guard("Gemini", () => discoverGeminiModels(key));
@@ -179,8 +179,11 @@ async function geminiChat(settings, { system, messages, json, purpose, onText, t
   const thinking = noThink[model] ? null : geminiThinking(model, purpose);
   const body = {
     systemInstruction: { parts: [{ text: system }] },
-    contents: messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.text }] })),
-    generationConfig: { temperature: json ? 0.4 : 0.9, maxOutputTokens: 8192 },
+    contents: messages.map((m) => ({
+      role: m.role === "assistant" ? "model" : "user",
+      parts: m.audio ? [{ inlineData: { mimeType: "audio/wav", data: m.audio } }, { text: m.text }] : [{ text: m.text }],
+    })),
+    generationConfig: { temperature: temperature ?? (json ? 0.4 : 0.9), maxOutputTokens: 8192 },
   };
   if (json) body.generationConfig.responseMimeType = "application/json";
   if (thinking) body.generationConfig.thinkingConfig = thinking;
@@ -260,6 +263,28 @@ async function geminiHttpError(res, { settings, auto, model, thinking, noThink }
     return new LLMError(msg, { status, retryable: !secs || secs <= 20, waitMs, friendly: friendlyHttp(429, "Gemini") });
   }
   return new LLMError(msg, { status, retryable: status >= 500, friendly: friendlyHttp(status, "Gemini") });
+}
+
+// ── Hearing speech from a recording ────────────────────────────────────────
+// iPhones don't allow the browser's own speech recognition in home-screen
+// apps, so there the app records your voice and Gemini writes down what you
+// said. This uses the Gemini key even if conversations use another provider.
+const TRANSCRIBE_PROMPT = "You write down exactly what a person said in a short voice recording. Reply with only their words, with normal punctuation. Don't answer, translate or add anything. If nobody is speaking, reply with exactly: [silence]";
+
+export async function transcribeAudio(settings, wavBase64) {
+  if (!settings.keys?.gemini) {
+    throw new LLMError("No Gemini key for voice", {
+      friendly: "To talk out loud in the home-screen app, add a free Gemini key in Settings. Or open All Nations in Safari, or type instead.",
+    });
+  }
+  const text = await withRetries(() => geminiChat(settings, {
+    system: TRANSCRIBE_PROMPT,
+    messages: [{ role: "user", text: "Write down what is said in this recording.", audio: wavBase64 }],
+    purpose: "transcribe",
+    timeout: TIMEOUT.chat,
+    temperature: 0,
+  }));
+  return /^\[?silence\]?\.?$/i.test(text.trim()) ? "" : text.trim();
 }
 
 // ── OpenRouter ─────────────────────────────────────────────────────────────

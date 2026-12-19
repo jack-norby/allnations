@@ -768,9 +768,14 @@ function renderFeedback(record, fresh = false) {
     if (f.strengths?.length) parts.push(card("good", "What went well", list(f.strengths)));
     if (f.growth?.length) parts.push(card("grow", "To work on", list(f.growth)));
     if (f.missed?.length) parts.push(card("miss", "Moments to try differently",
-      f.missed.map((m) => h("div", { class: "missed" }, h("div", { class: "q" }, `“${m.moment}”`), h("div", { class: "a" }, m.suggestion)))));
+      // The AI sometimes sends plain sentences instead of the asked-for shape.
+      f.missed.map((m) => typeof m === "string" || !m?.moment
+        ? h("div", { class: "missed" }, h("div", { class: "a" }, typeof m === "string" ? m : m?.suggestion || ""))
+        : h("div", { class: "missed" }, h("div", { class: "q" }, `“${m.moment}”`), m.suggestion ? h("div", { class: "a" }, m.suggestion) : ""))));
     if (f.scriptures?.length) parts.push(card("word", "Scripture to study",
-      h("ul", {}, f.scriptures.map((s) => h("li", {}, h("strong", {}, s.ref), s.why ? ` — ${s.why}` : "")))));
+      h("ul", {}, f.scriptures.map((s) => typeof s === "string" || !s?.ref
+        ? h("li", {}, typeof s === "string" ? s : s?.why || "")
+        : h("li", {}, h("strong", {}, s.ref), s.why ? ` — ${s.why}` : "")))));
     if (f.focus) parts.push(h("section", { class: "card focus" }, h("h3", {}, "Focus for next time"), h("p", {}, f.focus)));
   }
   parts.push(h("details", { class: "card transcript" }, h("summary", {}, "Transcript"),

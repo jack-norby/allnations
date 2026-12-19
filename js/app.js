@@ -1,6 +1,6 @@
 import { WORLDVIEWS, RELATIONSHIPS, DIFFICULTIES, GROUP_ORDER, pick, makePerson } from "./personas.js";
 import { personaSystemPrompt, KICKOFF, coachSystemPrompt, transcriptForCoach } from "./prompts.js";
-import { chat, parseJSON, PROVIDERS, CLAUDE_MODELS, LLMError, transcribeAudio, warmUpGemini, speechAudio } from "./llm.js";
+import { chat, parseJSON, PROVIDERS, CLAUDE_MODELS, LLMError, transcribeAudio, warmUpGemini, speechAudio, warmUpSpeech } from "./llm.js";
 import { Listener, Recorder, canListen, canRecord, canSpeak, speak, speakStream, splitSentences, stopSpeaking, pickVoice, englishVoices, onVoicesReady, unlockSpeech, speakNatural, naturalVoiceFor, naturalVoiceNames } from "./voice.js";
 
 // ── Storage ────────────────────────────────────────────────────────────────
@@ -243,7 +243,7 @@ const listener = new (useRecorder ? Recorder : Listener)({
     if (rms && mic.classList.contains("starting")) updateMicUI();
   },
   transcribe: (wav) => transcribeAudio(settings, wav),
-  warmUp: () => warmUpGemini(settings),
+  warmUp: () => { warmUpGemini(settings); if (useNaturalVoice()) warmUpSpeech(settings); },
 });
 
 // ── Unfinished conversation, saved after every message ─────────────────────
@@ -323,6 +323,7 @@ function startConversation({ worldviewId } = {}) {
 function openChat() {
   const { worldview, relationship, difficulty, person } = session;
   callActive = false;
+  if (settings.speak && useNaturalVoice()) warmUpSpeech(settings); // their first line comes sooner
   setTint(worldview.id);
 
   $("#chat-avatar").textContent = person.name[0];

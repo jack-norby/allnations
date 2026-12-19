@@ -327,6 +327,22 @@ async function ttsModels(key) {
   return tts.models;
 }
 
+// Get the voice ready while the person is still talking: look up the voice
+// models and open the connection, so the reply's audio request starts at once.
+// This sends no text and uses none of the free voice allowance.
+let speechWarmed = 0;
+export function warmUpSpeech(settings) {
+  const key = settings.keys?.gemini;
+  if (!key || Date.now() - speechWarmed < 10 * 60 * 1000) return;
+  speechWarmed = Date.now();
+  ttsModels(key).then((models) => {
+    const api = tts.api[models[0]] === "interactions" ? "interactions" : `models/${encodeURIComponent(models[0])}:generateContent`;
+    // A bare GET is refused straight away, but it clears the browser's
+    // permission check for this address and keeps the connection open.
+    fetch(`${GEMINI_BASE}/${api}`, { headers: { "x-goog-api-key": key } }).catch(() => {});
+  }).catch(() => { speechWarmed = 0; });
+}
+
 // Find the audio in a response, whichever shape it comes back in.
 function findAudio(node) {
   if (!node || typeof node !== "object") return null;

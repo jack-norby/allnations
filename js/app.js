@@ -17,11 +17,12 @@ const DEFAULT_SETTINGS = {
   provider: "gemini",
   keys: {},
   models: { gemini: "auto", openrouter: "openrouter/free", claude: "claude-opus-5-5" },
-  voiceM: "", voiceF: "", rate: 1, pauseMs: 1600, speak: true,
+  voiceM: "", voiceF: "", rate: 1, pauseMs: 1000, speak: true,
   voiceStyle: "natural", naturalM: "", naturalF: "",
 };
 let settings = { ...DEFAULT_SETTINGS, ...store.get("ra.settings", {}) };
 settings.models = { ...DEFAULT_SETTINGS.models, ...settings.models };
+if (settings.pauseMs === 1600) settings.pauseMs = DEFAULT_SETTINGS.pauseMs; // the old default was slow
 // iPhone home-screen apps don't get the browser's speech recognition, so there
 // (and in browsers without it) the app records your voice and Gemini writes it down.
 const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -392,16 +393,24 @@ function sendVoice(wav) {
   s.messages.push(msg);
   const bubble = addBubble("user", "…");
   bubble.classList.add("interim");
-  transcribeAudio(settings, wav)
-    .then((text) => text || "(couldn’t make out the words)")
-    .catch(() => "(spoken message)")
-    .then((text) => {
-      msg.text = text;
-      bubble.textContent = text;
-      bubble.classList.remove("interim");
-      if (session === s) { saveCurrent(); scrollDown(); }
-    });
-  requestReply();
+  // The reply matters most, so its upload goes first and gets the whole
+  // connection; your words are written down once their reply starts arriving.
+  let started = false;
+  const writeDown = () => {
+    if (started) return;
+    started = true;
+    transcribeAudio(settings, wav)
+      .then((text) => text || "(couldn’t make out the words)")
+      .catch(() => "(spoken message)")
+      .then((text) => {
+        msg.text = text;
+        bubble.textContent = text;
+        bubble.classList.remove("interim");
+        if (s.messages.at(-1) !== msg) delete msg.audio; // they've replied: no need to send it again
+        if (session === s) { saveCurrent(); scrollDown(); }
+      });
+  };
+  requestReply({ onFirstText: writeDown }).finally(writeDown);
 }
 
 // Merge back-to-back turns from the same side (e.g. after a failed reply).
@@ -467,7 +476,7 @@ function naturalVoiceFailed(err) {
   naturalWarned = true;
 }
 
-async function requestReply() {
+async function requestReply({ onFirstText } = {}) {
   const s = session;
   const name = s.person.name;
   clearErrors();
@@ -506,6 +515,7 @@ async function requestReply() {
   };
   const onText = (delta) => {
     if (session !== s) return;
+    if (onFirstText) { onFirstText(); onFirstText = null; }
     raw += delta;
     const shown = cleanPartial(raw, name);
     if (!shown) return;

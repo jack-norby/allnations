@@ -9,7 +9,7 @@ export const canSpeak = "speechSynthesis" in window;
 // mode "ptt": listen while the button is held, return the text on release.
 // mode "call": listen continuously; after a pause in speech, hand the text off.
 export class Listener {
-  constructor({ onInterim, onFinal, onState, onError, pauseMs = 1600 }) {
+  constructor({ onInterim, onFinal, onState, onError, pauseMs = 1000 }) {
     Object.assign(this, { onInterim, onFinal, onState, onError, pauseMs });
     this.active = false;
     this.mode = "ptt";
@@ -135,7 +135,7 @@ const AC = window.AudioContext || window.webkitAudioContext;
 export const canRecord = !!(navigator.mediaDevices?.getUserMedia && AC);
 
 export class Recorder {
-  constructor({ onInterim, onFinal, onAudio, onState, onError, onNotice, onStatus, onLevel, transcribe, warmUp, pauseMs = 1600 }) {
+  constructor({ onInterim, onFinal, onAudio, onState, onError, onNotice, onStatus, onLevel, transcribe, warmUp, pauseMs = 1000 }) {
     Object.assign(this, { onInterim, onFinal, onAudio, onState, onError, onNotice, onStatus, onLevel, transcribe, warmUp, pauseMs });
     this.active = false;
     this.mode = "ptt";
@@ -184,7 +184,7 @@ export class Recorder {
       });
   }
 
-  // Push-to-talk: finished holding the button. Keep a quarter second more so
+  // Push-to-talk: finished holding the button. Keep a moment more so
   // the last word isn't clipped, then send.
   release() {
     if (!this.active) return;
@@ -205,7 +205,7 @@ export class Recorder {
       this.capturing = false;
       this.onLevel?.(0);
       this._deliver(this._take());
-    }, 250);
+    }, 150);
   }
 
   // Stop listening without sending (e.g. while the other person talks).
@@ -329,9 +329,15 @@ export class Recorder {
     }
     // Phone call: wait for speech, then send after a pause.
     if (this.heard >= 2 && performance.now() - (this._warmed || 0) > 15000) { this._warmed = performance.now(); this.warmUp?.(); }
-    this.floor = this.floor == null ? rms : this.floor * 0.95 + Math.min(rms, this.floor * 2) * 0.05;
+    // How loud the room is when nobody's talking: the quietest moment of the
+    // last few seconds. A pop as the mic switches on, or your own voice,
+    // doesn't count, and it still follows a noisy room up and down.
+    const recent = (this.levels ||= []);
+    recent.push(rms);
+    if (recent.length > 40) recent.shift(); // about 3½ seconds
+    const floor = Math.min(0.04, ...recent);
     const now = performance.now();
-    const voiced = rms > Math.max(0.006, this.floor * 2.5);
+    const voiced = rms > Math.max(0.006, floor * 3);
     if (voiced) { this.heard++; this.lastVoice = now; }
     if (this.heard < 2) { if (!voiced) this.heard = 0; return; } // not talking yet
     if (!this.chunks.length) { this.chunks = this.ring.slice(-4); this.onInterim?.("…"); } // include the lead-in

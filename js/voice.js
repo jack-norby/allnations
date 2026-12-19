@@ -228,6 +228,7 @@ export class Recorder {
   _reset() {
     this.chunks = [];
     this.heard = 0;
+    this.voicedMs = 0;
     this.lastVoice = 0;
     this.winFrames = 0;
     this.winPeak = 0;
@@ -334,15 +335,34 @@ export class Recorder {
     // doesn't count, and it still follows a noisy room up and down.
     const recent = (this.levels ||= []);
     recent.push(rms);
-    if (recent.length > 40) recent.shift(); // about 3½ seconds
+    if (recent.length > 70) recent.shift(); // about 6 seconds
     const floor = Math.min(0.04, ...recent);
     const now = performance.now();
-    const voiced = rms > Math.max(0.006, floor * 3);
+    const threshold = Math.max(0.006, floor * 3);
+    const voiced = rms > threshold;
+    // How long the sound actually lasted, to a hundredth of a second, so a
+    // cough or a click can be told apart from a short "yeah".
+    if (voiced) {
+      const step = Math.round(this.rate / 100);
+      for (let i = 0; i + step <= frame.length; i += step) {
+        let e = 0;
+        for (let j = i; j < i + step; j++) e += frame[j] * frame[j];
+        if (Math.sqrt(e / step) > threshold) this.voicedMs = (this.voicedMs || 0) + 10;
+      }
+    }
     if (voiced) { this.heard++; this.lastVoice = now; }
-    if (this.heard < 2) { if (!voiced) this.heard = 0; return; } // not talking yet
+    if (this.heard < 2) { if (!voiced) { this.heard = 0; this.voicedMs = 0; } return; } // not talking yet
     if (!this.chunks.length) { this.chunks = this.ring.slice(-4); this.onInterim?.("…"); } // include the lead-in
     else this.chunks.push(frame);
     const tooLong = this.chunks.length * 4096 > this.rate * 90;
+    if (now - this.lastVoice > this.pauseMs && this.voicedMs < 280) {
+      // Only a cough, a click or a bump: ignore it and keep listening.
+      this.chunks = [];
+      this.heard = 0;
+      this.voicedMs = 0;
+      this.onInterim?.("");
+      return;
+    }
     if (now - this.lastVoice > this.pauseMs || tooLong) {
       this.capturing = false;
       this.active = false;
@@ -362,9 +382,10 @@ export class Recorder {
   }
 
   async _deliver(samples) {
-    if (samples.length < this.rate * 0.35) { // a tap, not speech
+    if (samples.length < this.rate * 0.35) { // a tap, or a cough or click: not speech
       this.onInterim?.("");
       if (this.mode === "ptt") this.onNotice?.("Hold the button while you talk, then let go.");
+      else this._again(); // on a call, keep listening
       return;
     }
     samples = trimSilence(samples, this.rate);

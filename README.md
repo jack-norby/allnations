@@ -66,6 +66,10 @@ On iPhone, open the site in Safari, tap Share, then **Add to Home Screen**. On A
 
 iPhones don't allow the browser's built-in speech recognition in home-screen apps, so there All Nations records your voice and has Gemini write down what you said. That needs a Gemini key (even if you chat with OpenRouter or Claude) and uses one extra free request per turn. In Safari itself, the built-in recognition is used.
 
+## Natural voices
+
+By default, the people you talk with speak in lifelike Gemini voices, and each person keeps their own voice. This uses your Gemini key: one free request per reply. Google doesn't publish the free daily limit for voices. When it runs out, or if a voice doesn't load, the app quietly uses your device's built-in voice instead (until midnight Pacific, when the free limit resets). To always use the device's voice, go to Settings → Voice type → This device's voices.
+
 ## Run it on your computer
 
 The app needs a small local web server, because browsers block the scripts when you just open the file:

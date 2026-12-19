@@ -380,6 +380,7 @@ export function pickVoice(gender, preferredName) {
 
 // iOS/Safari only allow speech after a user gesture; call this from a click.
 export function unlockSpeech() {
+  unlockPlayer();
   if (!canSpeak) return;
   const u = new SpeechSynthesisUtterance(" ");
   u.volume = 0;
@@ -395,6 +396,7 @@ export function stopSpeaking() {
   const done = finishSpeaking;
   finishSpeaking = null;
   if (canSpeak) speechSynthesis.cancel();
+  if (player && !player.paused) player.pause();
   done?.();
 }
 
@@ -462,6 +464,105 @@ export function splitSentences(text) {
 
 // Speak a whole piece of text, sentence by sentence (long utterances get cut
 // off in some browsers). Resolves when finished or stopped.
+// ── Natural voices ─────────────────────────────────────────────────────────
+// Audio made by Gemini plays through one <audio> element. iPhones only let a
+// page play sound after a tap, so unlockSpeech() wakes it during the tap; an
+// <audio> element also keeps playing with the ringer switch on silent.
+let player = null;
+const SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+function unlockPlayer() {
+  if (typeof Audio === "undefined") return;
+  if (!player) { player = new Audio(); player.playsInline = true; player.preload = "auto"; }
+  if (player.dataset.unlocked) return;
+  player.src = SILENT_WAV;
+  player.play().then(() => { player.dataset.unlocked = "1"; }).catch(() => {});
+}
+
+// Natural voices from Gemini, with the same push / end / done interface as
+// speakStream. The whole reply is voiced in one request (free limits are
+// small). If that fails for any reason, the device voice reads it instead.
+export function speakNatural({ synth, fallbackVoice, rate = 1, onFallback } = {}) {
+  stopSpeaking();
+  const token = speakToken;
+  const parts = [];
+  let resolveDone, url = null;
+  const done = new Promise((r) => (resolveDone = r));
+  const finish = () => {
+    if (finishSpeaking === finish) finishSpeaking = null;
+    if (url) { URL.revokeObjectURL(url); url = null; }
+    resolveDone();
+  };
+  finishSpeaking = finish;
+  const fallback = (err) => {
+    if (token !== speakToken) return finish();
+    onFallback?.(err);
+    finishSpeaking = null;
+    const text = parts.join(" ");
+    speak(text, { voice: fallbackVoice, rate }).then(finish);
+    // stopSpeaking() during the fallback must still end this one
+    const inner = finishSpeaking;
+    finishSpeaking = () => { inner?.(); finish(); };
+  };
+  return {
+    push(sentence) { sentence = sentence?.trim(); if (sentence && token === speakToken) parts.push(sentence); },
+    async end() {
+      if (token !== speakToken || !parts.length) return finish();
+      let audio;
+      try { audio = await synth(parts.join(" ")); }
+      catch (err) { return fallback(err); }
+      if (token !== speakToken) return finish();
+      try {
+        unlockPlayer();
+        url = URL.createObjectURL(toWavBlob(audio));
+        player.src = url;
+        player.playbackRate = rate;
+        player.onended = finish;
+        player.onerror = () => fallback(new Error("Couldn’t play the audio"));
+        // If the audio never reports finishing, move on anyway.
+        player.onloadedmetadata = () => {
+          const ms = (player.duration / rate) * 1000 + 4000;
+          if (isFinite(ms)) setTimeout(() => { if (finishSpeaking === finish && token === speakToken) finish(); }, ms);
+        };
+        await player.play();
+      } catch (err) {
+        fallback(err);
+      }
+    },
+    done,
+  };
+}
+
+// Gemini sends raw 16-bit PCM (or a WAV file); <audio> needs a WAV file.
+function toWavBlob({ data, mimeType = "" }) {
+  const bin = atob(data);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  if (/wav/i.test(mimeType) || (bin.slice(0, 4) === "RIFF")) return new Blob([bytes], { type: "audio/wav" });
+  const rate = parseInt(mimeType.match(/rate=(\d+)/)?.[1] || "24000", 10);
+  const head = new DataView(new ArrayBuffer(44));
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) head.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, "RIFF"); head.setUint32(4, 36 + bytes.length, true); str(8, "WAVE");
+  str(12, "fmt "); head.setUint32(16, 16, true); head.setUint16(20, 1, true); head.setUint16(22, 1, true);
+  head.setUint32(24, rate, true); head.setUint32(28, rate * 2, true); head.setUint16(32, 2, true); head.setUint16(34, 16, true);
+  str(36, "data"); head.setUint32(40, bytes.length, true);
+  return new Blob([head.buffer, bytes], { type: "audio/wav" });
+}
+
+// Gemini's voices, picked to sound like ordinary people chatting.
+const NATURAL_VOICES = {
+  m: ["Achird", "Umbriel", "Zubenelgenubi", "Algieba", "Puck", "Iapetus", "Sadachbia", "Charon"],
+  f: ["Aoede", "Callirrhoe", "Sulafat", "Despina", "Leda", "Vindemiatrix", "Achernar", "Kore"],
+};
+export const naturalVoiceNames = NATURAL_VOICES;
+// The same person always gets the same voice.
+export function naturalVoiceFor(person, preferred) {
+  if (preferred) return preferred;
+  const list = NATURAL_VOICES[person.gender === "f" ? "f" : "m"];
+  let h = 0;
+  for (const c of person.name || "") h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return list[h % list.length];
+}
+
 export function speak(text, { voice, rate = 1 } = {}) {
   if (!canSpeak || !text) return Promise.resolve();
   const s = speakStream({ voice, rate });

@@ -1,7 +1,7 @@
 import { WORLDVIEWS, RELATIONSHIPS, DIFFICULTIES, GROUP_ORDER, pick, makePerson } from "./personas.js";
 import { personaSystemPrompt, KICKOFF, coachSystemPrompt, transcriptForCoach } from "./prompts.js";
-import { chat, parseJSON, PROVIDERS, CLAUDE_MODELS, LLMError, transcribeAudio, warmUpGemini } from "./llm.js";
-import { Listener, Recorder, canListen, canRecord, canSpeak, speak, speakStream, splitSentences, stopSpeaking, pickVoice, englishVoices, onVoicesReady, unlockSpeech } from "./voice.js";
+import { chat, parseJSON, PROVIDERS, CLAUDE_MODELS, LLMError, transcribeAudio, warmUpGemini, speechAudio } from "./llm.js";
+import { Listener, Recorder, canListen, canRecord, canSpeak, speak, speakStream, splitSentences, stopSpeaking, pickVoice, englishVoices, onVoicesReady, unlockSpeech, speakNatural, naturalVoiceFor, naturalVoiceNames } from "./voice.js";
 
 // ── Storage ────────────────────────────────────────────────────────────────
 const store = {
@@ -18,6 +18,7 @@ const DEFAULT_SETTINGS = {
   keys: {},
   models: { gemini: "auto", openrouter: "openrouter/free", claude: "claude-opus-5-5" },
   voiceM: "", voiceF: "", rate: 1, pauseMs: 1600, speak: true,
+  voiceStyle: "natural", naturalM: "", naturalF: "",
 };
 let settings = { ...DEFAULT_SETTINGS, ...store.get("ra.settings", {}) };
 settings.models = { ...DEFAULT_SETTINGS.models, ...settings.models };
@@ -410,6 +411,23 @@ function cleanPartial(text, name) {
     .trimStart();
 }
 
+// ── Natural voices ─────────────────────────────────────────────────────────
+const pacificDay = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" });
+let naturalWarned = false;
+function useNaturalVoice() {
+  return settings.voiceStyle !== "device" && !!settings.keys?.gemini && store.get("ra.naturalOff", "") !== pacificDay();
+}
+function naturalVoiceFailed(err) {
+  console.warn("Natural voice failed, using the device voice:", err);
+  if (err?.daily) {
+    store.set("ra.naturalOff", pacificDay());
+    toast("Today’s free natural voices are used up, so replies use this device’s voice until tomorrow.");
+  } else if (!naturalWarned) {
+    toast("The natural voice didn’t load, so this reply used the device’s voice.");
+  }
+  naturalWarned = true;
+}
+
 async function requestReply() {
   const s = session;
   const name = s.person.name;
@@ -421,13 +439,20 @@ async function requestReply() {
   $("#messages").append(typing);
   scrollDown();
 
-  // Words appear and are spoken as they arrive, a sentence at a time.
+  // Natural (Gemini) voices speak the whole reply once it's written;
+  // the device voice speaks as words arrive, a sentence at a time.
   let raw = "", bubble = null, spoken = 0, speaker = null;
   const voiceOn = () => settings.speak && canSpeak && session === s;
   const say = (sentence) => {
     if (!voiceOn()) return;
     if (!speaker) {
-      speaker = speakStream({ voice: pickVoice(s.person.gender, s.person.gender === "m" ? settings.voiceM : settings.voiceF), rate: settings.rate });
+      const deviceVoice = pickVoice(s.person.gender, s.person.gender === "m" ? settings.voiceM : settings.voiceF);
+      speaker = useNaturalVoice()
+        ? speakNatural({
+            synth: (text) => speechAudio(settings, text, naturalVoiceFor(s.person, s.person.gender === "m" ? settings.naturalM : settings.naturalF)),
+            fallbackVoice: deviceVoice, rate: settings.rate, onFallback: naturalVoiceFailed,
+          })
+        : speakStream({ voice: deviceVoice, rate: settings.rate });
       $("#chat-avatar").classList.add("speaking");
       isSpeaking = true;
       setStatus(s.mode === "call" ? `${name} is talking. Tap here to interrupt.` : `${name} is talking. Tap here to skip.`, () => stopSpeaking());
@@ -766,6 +791,7 @@ function renderSettings() {
       h("div", {}, h("strong", {}, p.label), h("small", {}, p.keyHint)))),
   );
   renderProviderFields();
+  $("#voice-style").value = settings.voiceStyle === "device" ? "device" : "natural";
   renderVoiceFields();
   $("#test-result").textContent = "";
   $("#save-result").textContent = "";
@@ -834,11 +860,19 @@ function renderProviderFields() {
 }
 
 function renderVoiceFields() {
+  const natural = $("#voice-style").value !== "device";
+  $("#voice-style-hint").textContent = natural
+    ? (draftKeys.gemini || settings.keys?.gemini
+        ? "Lifelike voices from Gemini, using your Gemini key. Each person keeps their own voice. If today’s free limit runs out, the app uses this device’s voice until tomorrow."
+        : "Natural voices need a Gemini key (add one above). Until then, this device’s voice is used.")
+    : "Your phone or computer’s built-in voices. Instant, and they work offline.";
   const voices = englishVoices();
-  for (const [id, key] of [["#voice-m", "voiceM"], ["#voice-f", "voiceF"]]) {
+  for (const [id, gender] of [["#voice-m", "m"], ["#voice-f", "f"]]) {
+    const key = natural ? (gender === "m" ? "naturalM" : "naturalF") : (gender === "m" ? "voiceM" : "voiceF");
+    const names = natural ? naturalVoiceNames[gender] : voices.map((v) => v.name);
     $(id).replaceChildren(
-      h("option", { value: "" }, "Automatic"),
-      ...voices.map((v) => h("option", { value: v.name, selected: settings[key] === v.name }, `${v.name} (${v.lang})`)),
+      h("option", { value: "" }, natural ? "Automatic (varies by person)" : "Automatic"),
+      ...names.map((n) => h("option", { value: n, selected: settings[key] === n }, natural ? n : `${n} (${voices.find((v) => v.name === n).lang})`)),
     );
   }
   $("#rate-input").value = settings.rate;
@@ -847,6 +881,7 @@ function renderVoiceFields() {
   $("#pause-out").textContent = `${(settings.pauseMs / 1000).toFixed(1)}s`;
 }
 onVoicesReady(() => { if (!$("#view-settings").hidden) renderVoiceFields(); });
+$("#voice-style").addEventListener("change", () => renderVoiceFields());
 
 $("#rate-input").addEventListener("input", (e) => ($("#rate-out").textContent = `${Number(e.target.value).toFixed(2)}×`));
 $("#pause-input").addEventListener("input", (e) => ($("#pause-out").textContent = `${(e.target.value / 1000).toFixed(1)}s`));
@@ -871,8 +906,10 @@ function readSettingsForm() {
   settings.provider = draftProvider;
   settings.keys = { ...draftKeys };
   settings._geminiAuto = null;
-  settings.voiceM = $("#voice-m").value;
-  settings.voiceF = $("#voice-f").value;
+  settings.voiceStyle = $("#voice-style").value;
+  const natural = settings.voiceStyle !== "device";
+  settings[natural ? "naturalM" : "voiceM"] = $("#voice-m").value;
+  settings[natural ? "naturalF" : "voiceF"] = $("#voice-f").value;
   settings.rate = Number($("#rate-input").value);
   settings.pauseMs = Number($("#pause-input").value);
   listener.pauseMs = settings.pauseMs;
@@ -934,8 +971,17 @@ $("#test-ai").addEventListener("click", async () => {
 $("#test-voice").addEventListener("click", async () => {
   readSettingsForm();
   unlockSpeech();
-  await speak("Hi, I'm one of the men you might talk with.", { voice: pickVoice("m", settings.voiceM), rate: settings.rate });
-  await speak("And I'm one of the women you might talk with.", { voice: pickVoice("f", settings.voiceF), rate: settings.rate });
+  const samples = [
+    ["m", "Hi, I'm one of the men you might talk with.", settings.naturalM || naturalVoiceNames.m[0], settings.voiceM],
+    ["f", "And I'm one of the women you might talk with.", settings.naturalF || naturalVoiceNames.f[0], settings.voiceF],
+  ];
+  for (const [gender, line, naturalName, deviceName] of samples) {
+    const deviceVoice = pickVoice(gender, deviceName);
+    if (!useNaturalVoice()) { await speak(line, { voice: deviceVoice, rate: settings.rate }); continue; }
+    const sp = speakNatural({ synth: (t) => speechAudio(settings, t, naturalName), fallbackVoice: deviceVoice, rate: settings.rate, onFallback: naturalVoiceFailed });
+    sp.push(line); sp.end();
+    await sp.done;
+  }
 });
 
 $("#clear-history").addEventListener("click", () => {

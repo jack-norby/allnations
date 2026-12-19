@@ -247,7 +247,7 @@ async function geminiHttpError(res, { settings, auto, model, thinking, noThink }
     return new LLMError(msg, { status, retryable: true, waitMs: 0 });
   }
   // This model is gone or out of free replies for today: move on to the next one.
-  const daily = status === 429 && /per ?day|PerDay|daily/i.test(detail);
+  const daily = status === 429 && /per[ _]?day|PerDay|daily/i.test(detail);
   if (auto && (status === 404 || daily) && settings._geminiAuto?.length > 1) {
     settings._geminiAuto = settings._geminiAuto.slice(1);
     return new LLMError(msg, { status, retryable: true, waitMs: 0 });
@@ -304,6 +304,92 @@ export function warmUpGemini(settings) {
   }
   const model = auto ? settings._geminiAuto[0] : settings.models.gemini;
   fetch(`${GEMINI_BASE}/models/${encodeURIComponent(model)}`, { headers: { "x-goog-api-key": key } }).catch(() => {});
+}
+
+// ── Natural voices (Gemini text-to-speech) ────────────────────────────────
+// Turns a reply into lifelike speech. Returns { data (base64), mimeType }.
+// Free-tier limits for this aren't published and may be small, so the app
+// falls back to the device's own voice whenever this fails.
+const tts = { key: null, models: null, api: {} };
+
+async function ttsModels(key) {
+  if (tts.key === key && tts.models?.length) return tts.models;
+  const res = await fetch(`${GEMINI_BASE}/models?pageSize=200`, { headers: { "x-goog-api-key": key } });
+  if (!res.ok) throw new LLMError(`list models ${res.status}`, { status: res.status, friendly: friendlyHttp(res.status, "Gemini") });
+  const data = await res.json();
+  const names = (data.models || []).map((m) => m.name.replace(/^models\//, "")).filter((n) => /^gemini-.*tts/.test(n) && !/pro/.test(n));
+  const version = (n) => parseFloat(n.match(/^gemini-([\d.]+)/)?.[1] || "0");
+  const stable = (n) => (/(preview|exp|latest)/.test(n) ? 0 : 1);
+  // Full Flash first: its voices sound best; Lite next; previews last.
+  names.sort((a, b) => stable(b) - stable(a) || (/lite/.test(a) ? 1 : 0) - (/lite/.test(b) ? 1 : 0) || version(b) - version(a));
+  tts.key = key;
+  tts.models = names.length ? names : ["gemini-2.5-flash-preview-tts"];
+  return tts.models;
+}
+
+// Find the audio in a response, whichever shape it comes back in.
+function findAudio(node) {
+  if (!node || typeof node !== "object") return null;
+  const inline = node.inlineData || node.inline_data;
+  if (inline?.data) return { data: inline.data, mimeType: inline.mimeType || inline.mime_type || "audio/L16;rate=24000" };
+  if (typeof node.data === "string" && node.data.length > 100 && (node.type === "audio" || /audio/.test(node.mime_type || node.mimeType || ""))) {
+    return { data: node.data, mimeType: node.mime_type || node.mimeType || "audio/wav" };
+  }
+  for (const v of Array.isArray(node) ? node : Object.values(node)) {
+    const found = findAudio(v);
+    if (found) return found;
+  }
+  return null;
+}
+
+async function ttsRequest(key, model, text, voice, api, signal) {
+  const [url, body] = api === "interactions"
+    ? [`${GEMINI_BASE}/interactions`, {
+        model,
+        input: [{ type: "user_input", content: [{ type: "text", text }] }],
+        response_format: { type: "audio" },
+        generation_config: { speech_config: [{ voice }] },
+      }]
+    : [`${GEMINI_BASE}/models/${encodeURIComponent(model)}:generateContent`, {
+        contents: [{ role: "user", parts: [{ text }] }],
+        generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
+      }];
+  return fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(body), signal });
+}
+
+export async function speechAudio(settings, text, voice) {
+  const key = settings.keys?.gemini;
+  if (!key) throw new LLMError("No Gemini key for natural voices", { friendly: "Natural voices need a Gemini key." });
+  const idle = idleTimer(25000);
+  try {
+    return await guard("Gemini", async () => {
+      const models = await ttsModels(key);
+      let last;
+      for (const model of [...models]) {
+        // Try the usual way first, then the newer "interactions" way.
+        const apis = tts.api[model] === "interactions" ? ["interactions", "generate"] : ["generate", "interactions"];
+        for (const api of apis) {
+          const res = await ttsRequest(key, model, text, voice, api, idle.signal);
+          if (res.ok) {
+            const audio = findAudio(await res.json());
+            if (audio) { tts.api[model] = api; return audio; }
+            last = new LLMError("No audio in reply", { friendly: "The natural voice didn’t send any audio." });
+            continue;
+          }
+          const err = await geminiHttpError(res, { settings: {}, auto: false, model, thinking: null, noThink: {} }).catch(() => null);
+          last = err instanceof LLMError ? err : new LLMError(`TTS ${res.status}`, { status: res.status, friendly: friendlyHttp(res.status, "Gemini") });
+          if (res.status === 401 || res.status === 403) throw last;
+          if (res.status === 429 && !last.daily) throw last; // busy right now: just use the device voice this time
+          if (res.status === 429 || res.status === 404) break; // used up or gone: next model
+        }
+        if (last?.daily || last?.status === 404) tts.models = tts.models.filter((m) => m !== model);
+      }
+      if (!tts.models.length) tts.models = null;
+      throw last || new LLMError("No natural voice available", { friendly: "Natural voices aren’t available right now." });
+    });
+  } finally {
+    idle.clear();
+  }
 }
 
 // ── OpenRouter ─────────────────────────────────────────────────────────────

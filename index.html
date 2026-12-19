@@ -7,6 +7,13 @@
   <meta name="description" content="Practice faith conversations out loud with people of other worldviews, then get coaching." />
   <meta name="theme-color" content="#fbf7ee" />
   <link rel="icon" href="img/cross.svg" type="image/svg+xml" />
+  <!-- Installable: "Add to Home Screen" opens it full-screen like an app. -->
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="img/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="All Nations" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IM+Fell+English:ital@0;1&display=swap" />
@@ -51,6 +58,8 @@
       <button class="btn small" data-go="settings">Set up (2 min)</button>
     </div>
 
+    <div id="resume-banner" class="banner resume" hidden></div>
+
     <p id="last-focus" class="last-focus" hidden></p>
 
     <section class="step">
@@ -89,6 +98,22 @@
 
     <div class="start-row">
       <button id="start-btn" class="btn primary big">Start conversation</button>
+      <button id="share-btn" class="btn ghost small share-btn" type="button">
+        <svg viewBox="0 0 24 24"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7M16 6l-4-4-4 4M12 2v13"/></svg>
+        Share this scenario
+      </button>
+    </div>
+
+    <div id="install-card" class="install-card" hidden>
+      <span class="install-icon" aria-hidden="true"></span>
+      <div class="install-text">
+        <strong>Put All Nations on your home screen</strong>
+        <span id="install-how"></span>
+      </div>
+      <div class="install-actions">
+        <button id="install-btn" class="btn primary small" type="button" hidden>Install</button>
+        <button id="install-dismiss" class="btn ghost small" type="button">Not now</button>
+      </div>
     </div>
 
     <footer class="footer">
@@ -171,13 +196,16 @@
       <fieldset>
         <legend>AI provider</legend>
         <div id="provider-list" class="provider-list"></div>
+        <ol id="key-steps" class="key-steps"></ol>
         <label class="field">
           <span>API key</span>
           <div class="key-row">
             <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key" />
+            <button type="button" class="btn small" id="key-paste" hidden>Paste</button>
             <button type="button" class="btn small" id="key-show">Show</button>
           </div>
           <small id="key-hint"></small>
+          <small id="key-warn" class="key-warn" hidden></small>
         </label>
         <label class="field" id="model-field">
           <span>Model</span>
@@ -219,7 +247,8 @@
       </fieldset>
 
       <div class="start-row">
-        <button type="submit" class="btn primary">Save</button>
+        <button type="submit" class="btn primary" id="save-btn">Save</button>
+        <span id="save-result" class="test-result"></span>
       </div>
     </form>
   </main>

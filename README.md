@@ -34,7 +34,7 @@ Voice input works in **Chrome**, **Edge** and **Safari** (desktop, iPhone and An
 
 ## Put it on GitHub Pages
 
-1. Create a new repository on GitHub (for example `all-nations`) and upload these files: `index.html`, `css/`, `js/`, `img/`, `.nojekyll` and `README.md`.
+1. Create a new repository on GitHub (for example `all-nations`) and upload these files: `index.html`, `manifest.webmanifest`, `sw.js`, `css/`, `js/`, `img/` and `README.md`.
 2. In the repository, go to **Settings → Pages**. Under **Build and deployment**, choose **Deploy from a branch**, pick `main` and `/ (root)`, and click **Save**.
 3. After a minute your app is live at `https://<your-username>.github.io/all-nations/`. Share that link with friends or your church.
 
@@ -49,6 +49,20 @@ gh repo create all-nations --public --source=. --push
 ```
 
 Then turn on Pages as in step 2.
+
+## Share a scenario with your group
+
+Pick a worldview, setting and difficulty, then tap **Share this scenario**. The link opens All Nations with that scenario already chosen, so everyone in a small group can practice the same conversation. You can also write links by hand:
+
+`https://jack-norby.github.io/allnations/?w=lds&r=coworker&d=medium`
+
+- `w`: the worldview id from `js/personas.js` (or `surprise`)
+- `r`: `friend`, `coworker`, `classmate`, `family`, `neighbor`, `coffee` or `outreach`
+- `d`: `easy`, `medium` or `hard`
+
+## Install it like an app
+
+On iPhone, open the site in Safari, tap Share, then **Add to Home Screen**. On Android or desktop Chrome, tap **Install** on the home page. It opens full-screen with the gold-cross icon. If the microphone doesn't work from the home-screen icon on an iPhone, open it in Safari instead.
 
 ## Run it on your computer
 
@@ -71,10 +85,12 @@ The coaching instructions are in [`js/prompts.js`](js/prompts.js).
 | File | What it is |
 |---|---|
 | `index.html` | The page and its screens |
-| `css/styles.css` | Styles (light and dark mode) |
+| `css/styles.css` | Styles (white and gold) |
 | `js/app.js` | Screens, conversation flow, history, settings |
 | `js/personas.js` | Worldviews, settings, difficulties |
 | `js/prompts.js` | Instructions for the conversation partner and the coach |
 | `js/llm.js` | Connects to Gemini, OpenRouter or Claude |
 | `js/voice.js` | Browser speech recognition and text-to-speech |
-| `img/` | The gold-leaf cross, weathered white paint and paper textures (SVG) |
+| `img/` | The gold-leaf cross, textures, and home-screen icons |
+| `manifest.webmanifest` | Name and icons for installing it as an app |
+| `sw.js` | Lets the installed app open quickly and always get the latest version |

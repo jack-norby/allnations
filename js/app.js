@@ -77,6 +77,9 @@ function renderHome() {
   $("#setup-banner").hidden = !!settings.keys[settings.provider];
   setTint(selection.worldviewId);
 
+  renderResume();
+  renderInstall();
+
   const last = history.find((r) => r.feedback?.focus);
   const lf = $("#last-focus");
   lf.hidden = !last;
@@ -121,6 +124,26 @@ function renderHome() {
   note.textContent = "Voice input isn’t supported in this browser. Use Chrome, Edge or Safari to talk out loud; typing works everywhere.";
 }
 
+function renderResume() {
+  const c = getCurrent();
+  const el = $("#resume-banner");
+  const wv = c && byId(WORLDVIEWS, c.worldviewId);
+  el.hidden = !wv;
+  if (!wv) return;
+  const rel = byId(RELATIONSHIPS, c.relationshipId);
+  el.replaceChildren(
+    h("div", {}, h("strong", {}, "Unfinished conversation: "), `${c.person.name} · ${wv.label}${rel ? " · " + rel.label : ""}`),
+    h("div", { class: "banner-actions" },
+      h("button", { class: "btn primary small", onclick: () => { unlockSpeech(); resumeConversation(c); } }, "Continue"),
+      h("button", { class: "btn small", onclick: () => { const s = rebuildSession(c); if (s) runCoach(s); } }, "Get feedback"),
+      h("button", { class: "btn ghost small", onclick: () => {
+        if (!confirm(`Delete your unfinished conversation with ${c.person.name}?`)) return;
+        clearCurrent(); renderHome();
+      } }, "Delete"),
+    ),
+  );
+}
+
 $("#start-btn").addEventListener("click", () => {
   if (!settings.keys[settings.provider]) {
     toast("First, add a free AI key in Settings.");
@@ -130,6 +153,65 @@ $("#start-btn").addEventListener("click", () => {
   unlockSpeech();
   startConversation();
 });
+
+// ── Shareable scenario links ──────────────────────────────────────────────
+// e.g. …/allnations/?w=lds&r=coworker&d=medium opens with that scenario picked,
+// so a small group can all practice the same conversation.
+function scenarioLabel() {
+  const wv = selection.worldviewId === "surprise" ? "Surprise me" : byId(WORLDVIEWS, selection.worldviewId)?.label;
+  return [wv, byId(RELATIONSHIPS, selection.relationshipId)?.label, byId(DIFFICULTIES, selection.difficultyId)?.label].filter(Boolean).join(" · ");
+}
+
+function applyScenarioLink() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has("w") && !q.has("r") && !q.has("d")) return false;
+  const w = q.get("w"), r = q.get("r"), d = q.get("d");
+  if (w && (w === "surprise" || byId(WORLDVIEWS, w))) selection.worldviewId = w;
+  if (r && byId(RELATIONSHIPS, r)) selection.relationshipId = r;
+  if (d && byId(DIFFICULTIES, d)) selection.difficultyId = d;
+  saveSelection();
+  window.history.replaceState(null, "", location.pathname); // tidy the address bar
+  return true;
+}
+
+$("#share-btn").addEventListener("click", async () => {
+  const url = `${location.origin}${location.pathname}?` + new URLSearchParams({ w: selection.worldviewId, r: selection.relationshipId, d: selection.difficultyId });
+  const text = `Practice this conversation on All Nations: ${scenarioLabel()}`;
+  if (navigator.share) {
+    try { await navigator.share({ title: "All Nations", text, url }); } catch {}
+    return;
+  }
+  try { await navigator.clipboard.writeText(url); toast("Link copied. Send it to your group!"); }
+  catch { prompt("Copy this link:", url); }
+});
+
+// ── Install to home screen ────────────────────────────────────────────────
+const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let installPrompt = null;
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; if (!$("#view-home").hidden) renderInstall(); });
+addEventListener("appinstalled", () => { installPrompt = null; renderInstall(); });
+
+function renderInstall() {
+  const card = $("#install-card");
+  const show = !standalone && !store.get("ra.installDismissed", false) && (installPrompt || isIOS);
+  card.hidden = !show;
+  if (!show) return;
+  $("#install-btn").hidden = !installPrompt;
+  $("#install-how").textContent = installPrompt
+    ? "It opens full-screen, like an app. No app store needed."
+    : "In Safari, tap the Share button, then “Add to Home Screen.” It opens full-screen, like an app.";
+}
+$("#install-btn").addEventListener("click", async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice.catch(() => {});
+  installPrompt = null;
+  renderInstall();
+});
+$("#install-dismiss").addEventListener("click", () => { store.set("ra.installDismissed", true); renderInstall(); });
 
 // ── Conversation ───────────────────────────────────────────────────────────
 let session = null;
@@ -144,7 +226,60 @@ const listener = new Listener({
   onError: (msg) => { callActive = false; clearInterim(); updateMicUI(); toast(msg); },
 });
 
+// ── Unfinished conversation, saved after every message ─────────────────────
+// So closing the tab, a phone call or a crash never loses a conversation.
+const saveCurrent = () => {
+  if (!session) return;
+  const { id, startedAt, worldview, relationship, difficulty, person, mode, messages } = session;
+  store.set("ra.current", { id, startedAt, worldviewId: worldview.id, relationshipId: relationship.id, difficultyId: difficulty.id, person, mode, messages });
+};
+const getCurrent = () => {
+  const c = store.get("ra.current", null);
+  return c?.messages?.some((m) => m.role === "user" && !m.hidden) ? c : null;
+};
+const clearCurrent = () => { try { localStorage.removeItem("ra.current"); } catch {} };
+
+// Rebuild a conversation from what was saved (unfinished, or from History).
+function rebuildSession(saved) {
+  const worldview = byId(WORLDVIEWS, saved.worldviewId);
+  if (!worldview || !saved.person) return null;
+  const s = {
+    id: saved.id,
+    startedAt: saved.startedAt || saved.date,
+    worldview,
+    relationship: byId(RELATIONSHIPS, saved.relationshipId) || RELATIONSHIPS[0],
+    difficulty: byId(DIFFICULTIES, saved.difficultyId) || DIFFICULTIES[0],
+    person: saved.person,
+    mode: saved.mode === "type" || canListen ? saved.mode || "type" : "type",
+    messages: saved.messages.map((m) => ({ ...m })),
+    busy: false,
+  };
+  s.system = personaSystemPrompt(s);
+  return s;
+}
+
+// Starting something new: keep the unfinished one in History instead of losing it.
+function shelveCurrent() {
+  const c = getCurrent();
+  if (!c) return;
+  const s = rebuildSession(c);
+  if (s) { saveRecord(recordFor(s)); toast(`Your conversation with ${s.person.name} was saved to History.`); }
+  clearCurrent();
+}
+
+function resumeConversation(saved) {
+  const s = rebuildSession(saved);
+  if (!s) { clearCurrent(); toast("That conversation couldn’t be reopened."); renderHome(); return; }
+  session = s;
+  openChat();
+  for (const m of s.messages) if (!m.hidden) addBubble(m.role, m.text);
+  const last = s.messages[s.messages.length - 1];
+  if (last.role === "user") requestReply(); // their reply never arrived: ask again
+  else setStatus("Welcome back. It’s your turn.");
+}
+
 function startConversation({ worldviewId } = {}) {
+  shelveCurrent();
   const wvId = worldviewId || selection.worldviewId;
   const worldview = (wvId !== "surprise" && byId(WORLDVIEWS, wvId)) || pick(WORLDVIEWS);
   const relationship = byId(RELATIONSHIPS, selection.relationshipId) || RELATIONSHIPS[0];
@@ -159,6 +294,13 @@ function startConversation({ worldviewId } = {}) {
     busy: false,
   };
   session.system = personaSystemPrompt(session);
+  openChat();
+  requestReply();
+}
+
+// Set up the conversation screen for `session`.
+function openChat() {
+  const { worldview, relationship, difficulty, person } = session;
   callActive = false;
   setTint(worldview.id);
 
@@ -174,7 +316,6 @@ function startConversation({ worldviewId } = {}) {
   msgs.replaceChildren(h("div", { class: "scene" }, relationship.scene(`${person.name} (${person.age})`) + ` ${person.gender === "m" ? "He" : "She"}’s ${aOrAn(worldview.label)} ${worldview.label}.`));
   show("chat");
   updateMicUI();
-  requestReply();
 }
 
 function aOrAn(word) { return /^[aeiou]/i.test(word) ? "an" : "a"; }
@@ -209,6 +350,7 @@ function sendUser(text) {
   stopSpeaking();
   clearErrors();
   session.messages.push({ role: "user", text });
+  saveCurrent();
   addBubble("user", text);
   requestReply();
 }
@@ -310,6 +452,7 @@ async function requestReply() {
     bubble.textContent = text;
     scrollDown();
     s.messages.push({ role: "assistant", text });
+    saveCurrent();
     s.busy = false;
     // Speak whatever hasn't been spoken yet (or all of it, if nothing streamed).
     const { done, rest } = splitSentences(cleanPartial(full, name).replace(/"\s*$/, ""));
@@ -451,7 +594,8 @@ function endConversation() {
 }
 
 $("#chat-back").addEventListener("click", () => {
-  if (userTurns() > 0 && !confirm("Leave this conversation without getting feedback?")) return;
+  // Nothing is lost: it stays saved, and Home offers to continue it.
+  if (userTurns() === 0) clearCurrent();
   endConversation();
   session = null;
   show("home");
@@ -471,20 +615,7 @@ async function runCoach(s) {
   show("feedback");
   const body = $("#feedback-body");
   body.replaceChildren(h("div", { class: "loading" }, h("div", { class: "spinner" }), "Your coach is reviewing the conversation…"));
-  const record = {
-    id: s.id,
-    date: s.startedAt,
-    worldviewId: s.worldview.id,
-    worldview: s.worldview.label,
-    relationship: s.relationship.label,
-    relationshipId: s.relationship.id,
-    difficulty: s.difficulty.label,
-    difficultyId: s.difficulty.id,
-    mode: s.mode,
-    person: s.person,
-    messages: s.messages.filter((m) => !m.hidden).map(({ role, text }) => ({ role, text })),
-    feedback: null,
-  };
+  const record = recordFor(s);
   try {
     const raw = await chat(settings, {
       system: coachSystemPrompt(),
@@ -501,14 +632,32 @@ async function runCoach(s) {
         h("p", {}, err instanceof LLMError ? err.friendly : "Something went wrong getting feedback."),
         h("div", { class: "fb-actions" },
           h("button", { class: "btn primary", onclick: () => runCoach(s) }, "Try again"),
-          h("button", { class: "btn", onclick: () => { saveRecord(record); show("home"); } }, "Save without feedback"),
+          h("button", { class: "btn", onclick: () => { saveRecord(record); clearCurrent(); show("home"); } }, "Save without feedback"),
         ),
       ),
     );
     return;
   }
   saveRecord(record);
+  if (store.get("ra.current", null)?.id === record.id) clearCurrent();
   renderFeedback(record, true);
+}
+
+function recordFor(s) {
+  return {
+    id: s.id,
+    date: s.startedAt,
+    worldviewId: s.worldview.id,
+    worldview: s.worldview.label,
+    relationship: s.relationship.label,
+    relationshipId: s.relationship.id,
+    difficulty: s.difficulty.label,
+    difficultyId: s.difficulty.id,
+    mode: s.mode,
+    person: s.person,
+    messages: s.messages.filter((m) => !m.hidden).map(({ role, text }) => ({ role, text })),
+    feedback: null,
+  };
 }
 
 function saveRecord(record) {
@@ -537,7 +686,10 @@ function renderFeedback(record, fresh = false) {
       h("div", { class: "meta" }, `${record.worldview} · ${record.relationship} · ${record.difficulty} · ${fmtDate(record.date)}`)),
   ];
   if (!record.feedback) {
-    parts.push(h("p", { class: "note" }, "No coaching was saved for this conversation."));
+    const again = rebuildSession(record);
+    parts.push(h("section", { class: "card" },
+      h("p", { style: "margin:0 0 12px" }, "This conversation hasn’t been coached yet."),
+      again ? h("button", { class: "btn primary small", onclick: () => runCoach(again) }, "Get coaching now") : null));
   } else {
     parts.push(h("section", { class: "card" }, h("p", { class: "summary", style: "margin:0" }, f.summary || "")));
     if (f.scores) {
@@ -606,6 +758,8 @@ function renderSettings() {
   renderProviderFields();
   renderVoiceFields();
   $("#test-result").textContent = "";
+  $("#save-result").textContent = "";
+  $("#save-btn").textContent = settings.keys[settings.provider] ? "Save" : "Save & test";
 }
 
 function stashKey() { draftKeys[draftProvider] = $("#key-input").value.trim(); stashModel(); }
@@ -614,9 +768,46 @@ function stashModel() {
   settings.models[draftProvider] = (draftProvider === "claude" ? sel.value : inp.value.trim()) || DEFAULT_SETTINGS.models[draftProvider];
 }
 
+// Step-by-step instructions for getting each kind of key.
+const KEY_GUIDE = {
+  gemini: { prefix: /^AIza/, looks: "Gemini keys start with “AIza”", steps: [
+    ["Open Google AI Studio", true],
+    ["Sign in with any Google account and tap “Create API key.” If it asks about a project, the default is fine."],
+    ["Copy the key, come back here and paste it below."],
+    ["Tap “Save & test.” You’re done!"],
+  ] },
+  openrouter: { prefix: /^sk-or-/, looks: "OpenRouter keys start with “sk-or-”", steps: [
+    ["Open OpenRouter", true],
+    ["Make a free account, then tap “Create key.”"],
+    ["Copy the key, come back here and paste it below."],
+    ["Tap “Save & test.”"],
+  ] },
+  claude: { prefix: /^sk-ant-/, looks: "Claude keys start with “sk-ant-”", steps: [
+    ["Open the Claude Console", true],
+    ["Sign in, add a payment method, then create a key."],
+    ["Copy the key, come back here and paste it below."],
+    ["Tap “Save & test.”"],
+  ] },
+};
+
+function renderKeySteps() {
+  const p = PROVIDERS[draftProvider], g = KEY_GUIDE[draftProvider];
+  $("#key-steps").replaceChildren(...g.steps.map(([text, isLink]) => h("li", {},
+    isLink ? h("a", { class: "btn small", href: p.keyUrl, target: "_blank", rel: "noopener" }, text + " ↗") : text)));
+}
+
+function checkKeyFormat() {
+  const v = $("#key-input").value.trim(), g = KEY_GUIDE[draftProvider];
+  const warn = $("#key-warn");
+  warn.hidden = !v || g.prefix.test(v);
+  warn.textContent = `That doesn’t look like the right kind of key. ${g.looks}. Make sure you copied the whole key.`;
+}
+
 function renderProviderFields() {
   const p = PROVIDERS[draftProvider];
+  renderKeySteps();
   $("#key-input").value = draftKeys[draftProvider] || "";
+  checkKeyFormat();
   $("#key-hint").replaceChildren("Get a key: ", h("a", { href: p.keyUrl, target: "_blank", rel: "noopener" }, p.keyUrl.replace(/^https:\/\//, "")));
   const sel = $("#model-select"), inp = $("#model-input");
   if (draftProvider === "claude") {
@@ -649,6 +840,16 @@ onVoicesReady(() => { if (!$("#view-settings").hidden) renderVoiceFields(); });
 
 $("#rate-input").addEventListener("input", (e) => ($("#rate-out").textContent = `${Number(e.target.value).toFixed(2)}×`));
 $("#pause-input").addEventListener("input", (e) => ($("#pause-out").textContent = `${(e.target.value / 1000).toFixed(1)}s`));
+$("#key-input").addEventListener("input", checkKeyFormat);
+if (navigator.clipboard?.readText) {
+  $("#key-paste").hidden = false;
+  $("#key-paste").addEventListener("click", async () => {
+    try {
+      const t = (await navigator.clipboard.readText()).trim();
+      if (t) { $("#key-input").value = t; checkKeyFormat(); }
+    } catch { toast("Couldn’t paste. Long-press the box and choose Paste."); }
+  });
+}
 $("#key-show").addEventListener("click", () => {
   const k = $("#key-input");
   k.type = k.type === "password" ? "text" : "password";
@@ -667,12 +868,39 @@ function readSettingsForm() {
   listener.pauseMs = settings.pauseMs;
 }
 
-$("#settings-form").addEventListener("submit", (e) => {
+const connectionOf = (st) => JSON.stringify([st.provider, st.keys?.[st.provider] || "", st.models?.[st.provider] || ""]);
+let savedConnection = connectionOf(settings);
+
+async function testConnection() {
+  const reply = await chat(settings, { system: "You are a connection test.", messages: [{ role: "user", text: "Reply with just the word: ready" }] });
+  return reply.slice(0, 40);
+}
+
+// Save, and check the key works whenever the key, provider or model changed.
+$("#settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   readSettingsForm();
   saveSettings();
-  toast("Settings saved.");
-  show("home");
+  const out = $("#save-result");
+  const changed = connectionOf(settings) !== savedConnection && settings.keys[settings.provider];
+  if (!changed) { toast("Settings saved."); show("home"); return; }
+  const btn = $("#save-btn");
+  btn.disabled = true;
+  out.className = "test-result";
+  out.textContent = "Checking your key…";
+  try {
+    await testConnection();
+    savedConnection = connectionOf(settings);
+    out.textContent = "";
+    toast("Connected! You’re all set. Pick someone to talk with.");
+    show("home");
+  } catch (err) {
+    console.error(err);
+    out.className = "test-result bad";
+    out.textContent = `Saved, but the test didn’t work: ${err instanceof LLMError ? err.friendly : "check the key."}`;
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 $("#test-ai").addEventListener("click", async () => {
@@ -681,10 +909,11 @@ $("#test-ai").addEventListener("click", async () => {
   out.className = "test-result";
   out.textContent = "Testing…";
   try {
-    const reply = await chat(settings, { system: "You are a connection test.", messages: [{ role: "user", text: "Reply with just the word: ready" }] });
+    const reply = await testConnection();
     out.className = "test-result ok";
-    out.textContent = `Connected ✓ (${reply.slice(0, 40)})`;
+    out.textContent = `Connected ✓ (${reply})`;
     saveSettings();
+    savedConnection = connectionOf(settings);
   } catch (err) {
     console.error(err);
     out.className = "test-result bad";
@@ -710,4 +939,9 @@ $("#clear-history").addEventListener("click", () => {
 // ── Boot ───────────────────────────────────────────────────────────────────
 listener.pauseMs = settings.pauseMs;
 if (!canListen && selection.mode !== "type") selection.mode = "type";
+const fromLink = applyScenarioLink();
 show("home");
+if (fromLink) {
+  toast(`Scenario loaded: ${scenarioLabel()}. Tap Start when you’re ready.`);
+  setTimeout(() => $("#start-btn").scrollIntoView({ behavior: "smooth", block: "center" }), 400);
+}

@@ -40,7 +40,9 @@ export class Listener {
       this._pendingStart = false;
       clearTimeout(this.timer);
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        this.onError?.("Microphone access was blocked. Allow the mic for this site in your browser, then try again.");
+        this.onError?.(navigator.standalone
+          ? "The microphone isn’t available in the home-screen app on this device. Open All Nations in Safari to talk out loud, or type instead."
+          : "Microphone access was blocked. Allow the mic for this site in your browser, then try again.");
       } else if (e.error === "network") {
         this.onError?.("Speech recognition needs an internet connection.");
       } else {

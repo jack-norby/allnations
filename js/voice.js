@@ -135,8 +135,8 @@ const AC = window.AudioContext || window.webkitAudioContext;
 export const canRecord = !!(navigator.mediaDevices?.getUserMedia && AC);
 
 export class Recorder {
-  constructor({ onInterim, onFinal, onState, onError, onNotice, onStatus, transcribe, warmUp, pauseMs = 1600 }) {
-    Object.assign(this, { onInterim, onFinal, onState, onError, onNotice, onStatus, transcribe, warmUp, pauseMs });
+  constructor({ onInterim, onFinal, onAudio, onState, onError, onNotice, onStatus, transcribe, warmUp, pauseMs = 1600 }) {
+    Object.assign(this, { onInterim, onFinal, onAudio, onState, onError, onNotice, onStatus, transcribe, warmUp, pauseMs });
     this.active = false;
     this.mode = "ptt";
     this.capturing = false;
@@ -273,10 +273,13 @@ export class Recorder {
       return;
     }
     samples = trimSilence(samples, this.rate);
+    const wav = toWavBase64(samples, this.rate);
+    // The app can take the recording itself (the AI listens to it directly).
+    if (this.onAudio?.(wav)) { this.onInterim?.(""); return; }
     this.busy = true;
     this.onStatus?.("Writing down what you said…");
     try {
-      const text = await this.transcribe(toWavBase64(samples, this.rate));
+      const text = await this.transcribe(wav);
       this.busy = false;
       this.onStatus?.("");
       if (text) this.onFinal?.(text);

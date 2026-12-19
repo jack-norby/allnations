@@ -64,7 +64,7 @@ Pick a worldview, setting and difficulty, then tap **Share this scenario**. The 
 
 On iPhone, open the site in Safari, tap Share, then **Add to Home Screen**. On Android or desktop Chrome, tap **Install** on the home page. It opens full-screen with the gold-cross icon.
 
-iPhones don't allow the browser's built-in speech recognition in home-screen apps, so there All Nations records your voice and has Gemini write down what you said. That needs a Gemini key (even if you chat with OpenRouter or Claude) and uses one extra free request per turn. In Safari itself, the built-in recognition is used.
+iPhones don't allow the browser's built-in speech recognition in home-screen apps, so there All Nations records your voice and has Gemini write down what you said. That needs a Gemini key (even if you chat with OpenRouter or Claude) and uses one extra free request per turn. When you chat with Gemini, the AI also hears your recording directly, so it starts replying while your words are still being written down. In Safari itself, the built-in recognition is used.
 
 ## Natural voices
 

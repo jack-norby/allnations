@@ -228,6 +228,8 @@ let interimEl = null;
 const listener = new (useRecorder ? Recorder : Listener)({
   onInterim: (text) => (text ? showInterim(text) : clearInterim()),
   onFinal: (text) => { clearInterim(); sendUser(text); },
+  // Recorder only: with Gemini, the AI listens to the recording directly.
+  onAudio: (wav) => { if (settings.provider !== "gemini" || !settings.keys?.gemini) return false; sendVoice(wav); return true; },
   onState: () => updateMicUI(),
   onError: (msg) => { callActive = false; clearInterim(); updateMicUI(); toast(msg); },
   // Recorder only:
@@ -242,7 +244,8 @@ const listener = new (useRecorder ? Recorder : Listener)({
 const saveCurrent = () => {
   if (!session) return;
   const { id, startedAt, worldview, relationship, difficulty, person, mode, messages } = session;
-  store.set("ra.current", { id, startedAt, worldviewId: worldview.id, relationshipId: relationship.id, difficultyId: difficulty.id, person, mode, messages });
+  store.set("ra.current", { id, startedAt, worldviewId: worldview.id, relationshipId: relationship.id, difficultyId: difficulty.id, person, mode,
+    messages: messages.map(({ audio, ...m }) => m) }); // recordings are too big to keep
 };
 const getCurrent = () => {
   const c = store.get("ra.current", null);
@@ -366,13 +369,41 @@ function sendUser(text) {
   requestReply();
 }
 
+// A spoken turn when the AI hears the recording itself: their reply starts
+// right away, and your words are written down at the same time for the
+// screen, the history and the coaching.
+const HEARD_NOTE = "(They said this out loud. The recording is attached: reply to what they said.)";
+function sendVoice(wav) {
+  if (!session) return;
+  if (session.busy) { toast("Hang on, they’re still replying."); return; }
+  stopSpeaking();
+  clearErrors();
+  clearInterim();
+  const s = session;
+  const msg = { role: "user", text: "…", audio: wav };
+  s.messages.push(msg);
+  const bubble = addBubble("user", "…");
+  bubble.classList.add("interim");
+  transcribeAudio(settings, wav)
+    .then((text) => text || "(couldn’t make out the words)")
+    .catch(() => "(spoken message)")
+    .then((text) => {
+      msg.text = text;
+      bubble.textContent = text;
+      bubble.classList.remove("interim");
+      if (session === s) { saveCurrent(); scrollDown(); }
+    });
+  requestReply();
+}
+
 // Merge back-to-back turns from the same side (e.g. after a failed reply).
 function apiMessages() {
   const out = [];
   for (const m of session.messages) {
+    const text = m.audio ? HEARD_NOTE : m.text;
     const last = out[out.length - 1];
-    if (last && last.role === m.role) last.text += "\n\n" + m.text;
-    else out.push({ role: m.role, text: m.text });
+    if (last && last.role === m.role) { last.text += "\n\n" + text; if (m.audio) last.audio = m.audio; }
+    else out.push({ role: m.role, text, ...(m.audio ? { audio: m.audio } : {}) });
   }
   return out;
 }
@@ -487,6 +518,8 @@ async function requestReply() {
     bubble.textContent = text;
     scrollDown();
     s.messages.push({ role: "assistant", text });
+    // Once a recording is answered and written down, the words are enough.
+    for (const m of s.messages) if (m.audio && m.text !== "…") delete m.audio;
     saveCurrent();
     s.busy = false;
     // Speak whatever hasn't been spoken yet (or all of it, if nothing streamed).

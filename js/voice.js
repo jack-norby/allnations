@@ -174,32 +174,75 @@ export function stopSpeaking() {
   done?.();
 }
 
-// Speak sentence by sentence (long utterances get cut off in some browsers).
-// Resolves when finished or stopped.
-export function speak(text, { voice, rate = 1 } = {}) {
-  if (!canSpeak || !text) return Promise.resolve();
+// Speak a reply that is still arriving: push() each finished sentence as it
+// comes in, then end(). `done` resolves when everything is spoken or stopped.
+export function speakStream({ voice, rate = 1 } = {}) {
   stopSpeaking();
   const token = speakToken;
-  const chunks = text.replace(/\s+/g, " ").match(/[^.!?]+[.!?]+["”’)]*|[^.!?]+$/g) || [text];
-  return new Promise((resolve) => {
-    let i = 0, watchdog;
-    const finish = () => { clearTimeout(watchdog); if (finishSpeaking === finish) finishSpeaking = null; currentUtterance = null; resolve(); };
-    finishSpeaking = finish;
-    const next = () => {
-      clearTimeout(watchdog);
-      if (token !== speakToken || i >= chunks.length) return finish();
-      const chunk = chunks[i++].trim();
-      const u = new SpeechSynthesisUtterance(chunk);
-      currentUtterance = u;
-      // If the browser never reports the end of a sentence, move on anyway.
-      const advance = () => { if (currentUtterance === u) next(); }; // each sentence advances once
-      watchdog = setTimeout(advance, 4000 + (chunk.length * 120) / rate);
-      if (voice) { u.voice = voice; u.lang = voice.lang; }
-      u.rate = rate;
-      u.onend = advance;
-      u.onerror = advance;
-      speechSynthesis.speak(u);
-    };
-    next();
-  });
+  const queue = [];
+  let ended = false, busy = false, watchdog;
+  let resolveDone;
+  const done = new Promise((r) => (resolveDone = r));
+  const finish = () => {
+    clearTimeout(watchdog);
+    if (finishSpeaking === finish) finishSpeaking = null;
+    currentUtterance = null;
+    queue.length = 0;
+    resolveDone();
+  };
+  finishSpeaking = finish;
+  const pump = () => {
+    clearTimeout(watchdog);
+    if (token !== speakToken) return finish();
+    if (!queue.length) {
+      busy = false;
+      currentUtterance = null;
+      if (ended) finish();
+      return;
+    }
+    busy = true;
+    const chunk = queue.shift();
+    const u = new SpeechSynthesisUtterance(chunk);
+    currentUtterance = u;
+    const advance = () => { if (currentUtterance === u) pump(); }; // each sentence advances once
+    // If the browser never reports the end of a sentence, move on anyway.
+    watchdog = setTimeout(advance, 4000 + (chunk.length * 120) / rate);
+    if (voice) { u.voice = voice; u.lang = voice.lang; }
+    u.rate = rate;
+    u.onend = advance;
+    u.onerror = advance;
+    speechSynthesis.speak(u);
+  };
+  if (!canSpeak) finish();
+  return {
+    push(sentence) {
+      sentence = sentence?.trim();
+      if (!sentence || token !== speakToken || !canSpeak) return;
+      queue.push(sentence);
+      if (!busy) pump();
+    },
+    end() { ended = true; if (!busy) pump(); },
+    done,
+  };
+}
+
+// Split text into finished sentences plus whatever is still being written.
+// (A sentence is finished once its . ! or ? is followed by a space.)
+export function splitSentences(text) {
+  const re = /[\s\S]*?[.!?…]+["”’)]*(?=\s)/g;
+  const done = [];
+  let m, last = 0;
+  while ((m = re.exec(text))) { if (m[0].trim()) done.push(m[0].trim()); last = re.lastIndex; }
+  return { done, rest: text.slice(last).trim() };
+}
+
+// Speak a whole piece of text, sentence by sentence (long utterances get cut
+// off in some browsers). Resolves when finished or stopped.
+export function speak(text, { voice, rate = 1 } = {}) {
+  if (!canSpeak || !text) return Promise.resolve();
+  const s = speakStream({ voice, rate });
+  const { done, rest } = splitSentences(text.replace(/\s+/g, " ") + " ");
+  [...done, rest].forEach((x) => s.push(x));
+  s.end();
+  return s.done;
 }

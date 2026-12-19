@@ -1,7 +1,7 @@
 import { WORLDVIEWS, RELATIONSHIPS, DIFFICULTIES, GROUP_ORDER, pick, makePerson } from "./personas.js";
 import { personaSystemPrompt, KICKOFF, coachSystemPrompt, transcriptForCoach } from "./prompts.js";
 import { chat, parseJSON, PROVIDERS, CLAUDE_MODELS, LLMError } from "./llm.js";
-import { Listener, canListen, canSpeak, speak, stopSpeaking, pickVoice, englishVoices, onVoicesReady, unlockSpeech } from "./voice.js";
+import { Listener, canListen, canSpeak, speak, speakStream, splitSentences, stopSpeaking, pickVoice, englishVoices, onVoicesReady, unlockSpeech } from "./voice.js";
 
 // ── Storage ────────────────────────────────────────────────────────────────
 const store = {
@@ -24,7 +24,7 @@ settings.models = { ...DEFAULT_SETTINGS.models, ...settings.models };
 let selection = { worldviewId: "surprise", relationshipId: "coffee", difficultyId: "easy", mode: canListen ? "ptt" : "type", ...store.get("ra.selection", {}) };
 let history = store.get("ra.history", []);
 
-const saveSettings = () => { const { _geminiAuto, ...s } = settings; store.set("ra.settings", s); };
+const saveSettings = () => { const { _geminiAuto, _geminiNoThinkCfg, ...s } = settings; store.set("ra.settings", s); };
 const saveSelection = () => store.set("ra.selection", selection);
 const saveHistory = () => store.set("ra.history", history.slice(0, 100));
 
@@ -244,27 +244,87 @@ function cleanReply(text, name) {
 
 function clearErrors() { document.querySelectorAll("#messages .msg.error").forEach((e) => e.remove()); }
 
+// The same clean-up for a reply that is still arriving: hide a half-written
+// *action* and an opening quote mark until the rest comes in.
+function cleanPartial(text, name) {
+  const stars = (text.match(/\*/g) || []).length;
+  if (stars % 2) text = text.slice(0, text.lastIndexOf("*"));
+  return text
+    .replace(/\*{1,2}([^*]{1,80})\*{1,2}/g, (m, inner) => (isAction(inner) ? "" : inner))
+    .replace(/\([^)]*(smiles|laughs|pauses|sighs|nods)[^)]*\)/gi, "")
+    .replace(new RegExp(`^\\s*${name}\\s*:\\s*`, "i"), "")
+    .replace(/^\s*"/, "")
+    .replace(/[ \t]+/g, " ")
+    .trimStart();
+}
+
 async function requestReply() {
   const s = session;
+  const name = s.person.name;
   clearErrors();
   s.busy = true;
   updateMicUI();
-  setStatus(`${s.person.name} is thinking…`);
+  setStatus(`${name} is thinking…`);
   const typing = h("div", { class: "msg them typing" }, h("i"), h("i"), h("i"));
   $("#messages").append(typing);
   scrollDown();
-  try {
-    const raw = await chat(settings, { system: s.system, messages: apiMessages(), purpose: "chat" });
+
+  // Words appear and are spoken as they arrive, a sentence at a time.
+  let raw = "", bubble = null, spoken = 0, speaker = null;
+  const voiceOn = () => settings.speak && canSpeak && session === s;
+  const say = (sentence) => {
+    if (!voiceOn()) return;
+    if (!speaker) {
+      speaker = speakStream({ voice: pickVoice(s.person.gender, s.person.gender === "m" ? settings.voiceM : settings.voiceF), rate: settings.rate });
+      $("#chat-avatar").classList.add("speaking");
+      isSpeaking = true;
+      setStatus(s.mode === "call" ? `${name} is talking. Tap here to interrupt.` : `${name} is talking. Tap here to skip.`, () => stopSpeaking());
+      updateMicUI();
+      speaker.done.then(() => {
+        isSpeaking = false;
+        $("#chat-avatar").classList.remove("speaking");
+        if (session === s) updateMicUI();
+      });
+    }
+    speaker.push(sentence);
+  };
+  const onText = (delta) => {
     if (session !== s) return;
-    const text = cleanReply(raw, s.person.name) || raw;
+    raw += delta;
+    const shown = cleanPartial(raw, name);
+    if (!shown) return;
+    if (!bubble) { typing.remove(); bubble = addBubble("assistant", ""); }
+    bubble.textContent = shown;
+    scrollDown();
+    const { done } = splitSentences(shown);
+    for (; spoken < done.length; spoken++) say(done[spoken]);
+  };
+  const onRetry = () => { if (session === s && !bubble) setStatus(`${name} is thinking… (the AI is busy, trying again)`); };
+
+  try {
+    const full = await chat(settings, { system: s.system, messages: apiMessages(), purpose: "chat", onText, onRetry });
+    if (session !== s) return;
+    const text = cleanReply(full, name) || full;
     typing.remove();
+    if (!bubble) bubble = addBubble("assistant", "");
+    bubble.textContent = text;
+    scrollDown();
     s.messages.push({ role: "assistant", text });
-    addBubble("assistant", text);
     s.busy = false;
-    await speakReply(text);
+    // Speak whatever hasn't been spoken yet (or all of it, if nothing streamed).
+    const { done, rest } = splitSentences(cleanPartial(full, name).replace(/"\s*$/, ""));
+    for (; spoken < done.length; spoken++) say(done[spoken]);
+    if (rest) say(rest);
+    if (speaker) {
+      speaker.end();
+      await speaker.done;
+    }
+    if (!isSpeaking && session === s) setStatus("");
   } catch (err) {
     if (session !== s) return;
     typing.remove();
+    bubble?.remove(); // a half-finished reply is dropped; "Try again" asks for a fresh one
+    if (speaker) stopSpeaking();
     s.busy = false;
     const friendly = err instanceof LLMError ? err.friendly : "Something went wrong.";
     console.error(err);
@@ -280,22 +340,6 @@ async function requestReply() {
   // A newer turn may have started while they were talking (e.g. you typed over them).
   if (session !== s || s.busy) return;
   afterReply();
-}
-
-async function speakReply(text) {
-  if (!settings.speak || !canSpeak) return;
-  const voice = pickVoice(session.person.gender, session.person.gender === "m" ? settings.voiceM : settings.voiceF);
-  const avatar = $("#chat-avatar");
-  avatar.classList.add("speaking");
-  setStatus(
-    session.mode === "call" ? `${session.person.name} is talking. Tap here to interrupt.` : `${session.person.name} is talking. Tap here to skip.`,
-    () => stopSpeaking(),
-  );
-  isSpeaking = true;
-  updateMicUI();
-  await speak(text, { voice, rate: settings.rate });
-  isSpeaking = false;
-  avatar.classList.remove("speaking");
 }
 
 function afterReply() {
@@ -583,7 +627,7 @@ function renderProviderFields() {
     sel.hidden = true; inp.hidden = false;
     inp.value = settings.models[draftProvider] || "";
     $("#model-hint").textContent = draftProvider === "gemini"
-      ? "Leave as “auto” to use the newest free Flash model."
+      ? "Leave as “auto” for the fastest free model. If it runs out of free replies for the day, the app switches to another one."
       : "“openrouter/free” picks a free model automatically. You can enter any model ending in “:free”.";
   }
 }

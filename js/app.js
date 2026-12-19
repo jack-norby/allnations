@@ -235,6 +235,13 @@ const listener = new (useRecorder ? Recorder : Listener)({
   // Recorder only:
   onNotice: (msg) => toast(msg),
   onStatus: (text) => setStatus(text),
+  // The ring on the mic grows with your voice, so you can see it hearing you.
+  onLevel: (rms) => {
+    const mic = $("#mic-btn");
+    if (!mic) return;
+    mic.style.setProperty("--lvl", rms ? Math.min(1, Math.sqrt(rms / 0.08)).toFixed(2) : "0");
+    if (rms && mic.classList.contains("starting")) updateMicUI();
+  },
   transcribe: (wav) => transcribeAudio(settings, wav),
   warmUp: () => warmUpGemini(settings),
 });
@@ -563,18 +570,20 @@ function updateMicUI() {
   if (!session) return;
   const mic = $("#mic-btn");
   const label = $("#mic-label");
-  mic.classList.remove("live", "in-call", "held");
+  mic.classList.remove("live", "in-call", "held", "starting");
   const listening = listener.active;
+  const starting = listening && listener.ready === false; // the mic is still switching on
+  if (starting) mic.classList.add("starting");
   if (session.mode === "ptt") {
     mic.setAttribute("aria-label", "Hold to talk");
-    if (listening) { mic.classList.add("live", "held"); label.textContent = "Listening… release to send"; }
+    if (listening) { mic.classList.add("live", "held"); label.textContent = starting ? "Mic starting…" : "Listening… release to send"; }
     else label.textContent = matchMedia("(pointer: fine)").matches ? "Hold to talk (or hold Space)" : "Hold to talk";
   } else if (session.mode === "call") {
     if (!callActive) { label.textContent = "Tap to start the call"; mic.setAttribute("aria-label", "Start call"); }
     else {
       mic.classList.add(listening ? "live" : "in-call");
       mic.setAttribute("aria-label", "End call");
-      label.textContent = listening ? "Listening… (tap to end call)" : isSpeaking ? "Tap to interrupt" : "On the call (tap to end)";
+      label.textContent = starting ? "Mic starting…" : listening ? "Listening… (tap to end call)" : isSpeaking ? "Tap to interrupt" : "On the call (tap to end)";
       if (listening) setStatus("Your turn. Just talk.");
     }
   }

@@ -135,63 +135,91 @@ const AC = window.AudioContext || window.webkitAudioContext;
 export const canRecord = !!(navigator.mediaDevices?.getUserMedia && AC);
 
 export class Recorder {
-  constructor({ onInterim, onFinal, onAudio, onState, onError, onNotice, onStatus, transcribe, warmUp, pauseMs = 1600 }) {
-    Object.assign(this, { onInterim, onFinal, onAudio, onState, onError, onNotice, onStatus, transcribe, warmUp, pauseMs });
+  constructor({ onInterim, onFinal, onAudio, onState, onError, onNotice, onStatus, onLevel, transcribe, warmUp, pauseMs = 1600 }) {
+    Object.assign(this, { onInterim, onFinal, onAudio, onState, onError, onNotice, onStatus, onLevel, transcribe, warmUp, pauseMs });
     this.active = false;
     this.mode = "ptt";
     this.capturing = false;
     this.busy = false; // writing down the last recording
+    this.ring = [];    // the last half second, so a word said as you press isn't lost
+    this._reset();
+    // Let go of the mic while the app is in the background; it comes back on the next turn.
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && !this.capturing && !this.active) this._close();
+    });
   }
+
+  // False while the mic is still starting up (the app shows "One moment…").
+  get ready() { return !this.active || this.capturing; }
 
   start(mode) {
     if (this.busy) { this.onNotice?.("One moment, still writing down what you said…"); return; }
     this.mode = mode;
     this.active = true;
+    this.pressedAt = performance.now();
     this._reset();
-    // iPhones only let audio start during a tap, so wake the audio engine right away.
-    this.ctx = this.ctx || new AC();
-    if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
+    this._wakeAudio();
     this.onState?.("listening");
     this.warmUp?.();
-    this._open().then(() => {
-      if (!this.active) { if (this.mode === "ptt") this._close(); return; } // let go before the mic was ready
-      if (this.ctx.state !== "running") {
-        this.active = false;
-        this._close();
-        this.onError?.("Tap the microphone button to keep talking.");
-        return;
-      }
-      this.capturing = true;
-      if (this.mode === "ptt") this.onInterim?.("…");
-    }).catch((err) => {
-      this.active = false;
-      this.onState?.("idle");
-      this.onError?.(err?.name === "NotAllowedError"
-        ? "Microphone access was blocked. Allow the microphone for All Nations in your iPhone’s Settings, then try again."
-        : "Couldn’t turn on the microphone.");
-    });
+    const attempt = (this._attempt = (this._attempt || 0) + 1);
+    this._open()
+      .then(() => this._waitRunning())
+      .then((running) => {
+        if (attempt !== this._attempt) return;
+        if (!this.active) { // let go before the mic was ready
+          if (this.mode === "ptt") this.onNotice?.("The mic was still starting. Hold the button a moment longer.");
+          return;
+        }
+        if (!running) return this._fail("Tap the microphone button to keep talking.");
+        if (this.mode === "ptt") { this.chunks = this.ring.slice(-3); this.onInterim?.("…"); }
+        this.capturing = true;
+        this.onState?.("listening");
+        this._watch(attempt, false);
+      })
+      .catch((err) => {
+        if (attempt !== this._attempt) return;
+        this._fail(err?.name === "NotAllowedError"
+          ? "Microphone access was blocked. Allow the microphone for All Nations in your iPhone’s Settings, then try again."
+          : "Couldn’t turn on the microphone. Tap the mic to try again.");
+      });
   }
 
-  // Push-to-talk: finished holding the button.
+  // Push-to-talk: finished holding the button. Keep a quarter second more so
+  // the last word isn't clipped, then send.
   release() {
     if (!this.active) return;
     this.active = false;
-    this.capturing = false;
-    const samples = this._take();
-    this._close(); // let go of the mic between turns so replies play at full volume
     this.onState?.("idle");
-    this._deliver(samples);
+    if (!this.capturing) return; // still starting: start() explains
+    if (performance.now() - this.pressedAt < 350) { // a tap, not speech
+      this.capturing = false;
+      this.chunks = [];
+      this.onLevel?.(0);
+      this.onInterim?.("");
+      this.onNotice?.("Hold the button while you talk, then let go.");
+      return;
+    }
+    const attempt = this._attempt;
+    setTimeout(() => {
+      if (attempt !== this._attempt || !this.capturing) return;
+      this.capturing = false;
+      this.onLevel?.(0);
+      this._deliver(this._take());
+    }, 250);
   }
 
   // Stop listening without sending (e.g. while the other person talks).
+  // The mic itself stays on for the conversation, so the next turn starts instantly.
   pause() {
+    this._attempt = (this._attempt || 0) + 1;
     this.active = false;
     this.capturing = false;
     this._reset();
-    if (this.mode !== "call") this._close();
+    this.onLevel?.(0);
     this.onState?.("idle");
   }
 
+  // The conversation is over: turn the mic off.
   stop() {
     this.pause();
     this._close();
@@ -199,61 +227,122 @@ export class Recorder {
 
   _reset() {
     this.chunks = [];
-    this.pre = [];
     this.heard = 0;
     this.lastVoice = 0;
-    this.started = performance.now();
+    this.winFrames = 0;
+    this.winPeak = 0;
+  }
+
+  // iPhones only let audio start during a tap. If the audio engine went to
+  // sleep (after a reply played, or the app was in the background), wake it,
+  // or replace it with a fresh one while we still have the tap.
+  _wakeAudio() {
+    const inTap = navigator.userActivation ? navigator.userActivation.isActive : true;
+    if (!this.ctx || this.ctx.state === "closed" || (inTap && this.ctx.state !== "running")) {
+      try { if (this.ctx && this.ctx.state !== "closed") this.ctx.close(); } catch {}
+      this.ctx = new AC();
+    }
+    if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
+  }
+
+  async _waitRunning() {
+    for (let i = 0; i < 15 && this.ctx.state !== "running"; i++) {
+      this.ctx.resume().catch(() => {});
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return this.ctx.state === "running";
   }
 
   async _open() {
-    if (this.stream) return;
-    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    this.rate = this.ctx.sampleRate;
-    this.src = this.ctx.createMediaStreamSource(this.stream);
-    this.proc = this.ctx.createScriptProcessor(4096, 1, 1);
-    this.proc.onaudioprocess = (e) => this._onAudio(e.inputBuffer.getChannelData(0));
-    this.src.connect(this.proc);
-    this.proc.connect(this.ctx.destination); // silent; Safari only runs it when connected
+    const track = this.stream?.getAudioTracks()[0];
+    if (!track || track.readyState !== "live") {
+      this._close();
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    }
+    if (this.graphCtx !== this.ctx || !this.proc) {
+      try { this.src?.disconnect(); this.proc?.disconnect(); } catch {}
+      this.rate = this.ctx.sampleRate;
+      this.ring = [];
+      this.src = this.ctx.createMediaStreamSource(this.stream);
+      this.proc = this.ctx.createScriptProcessor(4096, 1, 1);
+      this.proc.onaudioprocess = (e) => this._onAudio(e.inputBuffer.getChannelData(0));
+      this.src.connect(this.proc);
+      this.proc.connect(this.ctx.destination); // silent; Safari only runs it when connected
+      this.graphCtx = this.ctx;
+    }
   }
 
   _close() {
     try { this.src?.disconnect(); this.proc?.disconnect(); } catch {}
     this.stream?.getTracks().forEach((t) => t.stop());
-    this.stream = this.src = this.proc = null;
+    this.stream = this.src = this.proc = this.graphCtx = null;
+    this.ring = [];
+  }
+
+  // Keep checking while listening: if sound stops arriving altogether (the
+  // phone dropped the mic, or a call or another app took the audio), start the
+  // mic again; if it still hears nothing, say so instead of sitting there.
+  _watch(attempt, retried) {
+    this.winFrames = 0;
+    this.winPeak = 0;
+    setTimeout(async () => {
+      if (attempt !== this._attempt || !this.capturing) return;
+      const track = this.stream?.getAudioTracks()[0];
+      const alive = this.winFrames > 0 && this.winPeak > 0 && track?.readyState === "live";
+      if (alive) return this._watch(attempt, false);
+      if (retried) { this._close(); return this._fail("The microphone isn’t picking anything up. Tap the mic to try again."); }
+      this._close();
+      this._wakeAudio();
+      try {
+        await this._open();
+        if (!(await this._waitRunning())) return this._fail("Tap the microphone button to keep talking.");
+      } catch { return this._fail("Couldn’t turn on the microphone. Tap the mic to try again."); }
+      if (attempt !== this._attempt) return;
+      this._watch(attempt, true);
+    }, 1500);
+  }
+
+  _fail(message) {
+    this._attempt = (this._attempt || 0) + 1;
+    this.active = false;
+    this.capturing = false;
+    this.onLevel?.(0);
+    this.onInterim?.("");
+    this.onState?.("idle");
+    this.onError?.(message);
   }
 
   _onAudio(data) {
-    if (!this.capturing) return;
     const frame = new Float32Array(data);
+    let sum = 0, peak = 0;
+    for (let i = 0; i < frame.length; i++) { const x = frame[i]; sum += x * x; if (x > peak) peak = x; else if (-x > peak) peak = -x; }
+    const rms = Math.sqrt(sum / frame.length);
+    this.ring.push(frame);
+    if (this.ring.length > 6) this.ring.shift();
+    if (!this.capturing) return;
+    this.winFrames++;
+    if (peak > this.winPeak) this.winPeak = peak;
+    this.onLevel?.(rms);
     if (this.mode === "ptt") {
-      this.chunks.push(frame);
-      if (this.chunks.length * 4096 > this.rate * 90) this.release(); // 90-second limit
+      if (this.chunks.length * 4096 < this.rate * 90) this.chunks.push(frame); // 90-second limit
       return;
     }
     // Phone call: wait for speech, then send after a pause.
-    if (this.heard >= 3 && performance.now() - (this._warmed || 0) > 15000) { this._warmed = performance.now(); this.warmUp?.(); }
-    let sum = 0;
-    for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
-    const rms = Math.sqrt(sum / frame.length);
+    if (this.heard >= 2 && performance.now() - (this._warmed || 0) > 15000) { this._warmed = performance.now(); this.warmUp?.(); }
     this.floor = this.floor == null ? rms : this.floor * 0.95 + Math.min(rms, this.floor * 2) * 0.05;
     const now = performance.now();
-    const voiced = rms > Math.max(0.012, this.floor * 2.5);
+    const voiced = rms > Math.max(0.006, this.floor * 2.5);
     if (voiced) { this.heard++; this.lastVoice = now; }
-    if (this.heard < 3) { // not talking yet: keep a short lead-in so the first word isn't clipped
-      this.pre.push(frame);
-      if (this.pre.length > 4) this.pre.shift();
-      if (!voiced) this.heard = 0;
-      return;
-    }
-    if (this.pre.length) { this.chunks.push(...this.pre); this.pre = []; this.onInterim?.("…"); }
-    this.chunks.push(frame);
+    if (this.heard < 2) { if (!voiced) this.heard = 0; return; } // not talking yet
+    if (!this.chunks.length) { this.chunks = this.ring.slice(-4); this.onInterim?.("…"); } // include the lead-in
+    else this.chunks.push(frame);
     const tooLong = this.chunks.length * 4096 > this.rate * 90;
     if (now - this.lastVoice > this.pauseMs || tooLong) {
       this.capturing = false;
       this.active = false;
-      const samples = this._take();
+      this.onLevel?.(0);
       this.onState?.("idle");
-      this._deliver(samples);
+      this._deliver(this._take());
     }
   }
 

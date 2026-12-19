@@ -135,8 +135,8 @@ const AC = window.AudioContext || window.webkitAudioContext;
 export const canRecord = !!(navigator.mediaDevices?.getUserMedia && AC);
 
 export class Recorder {
-  constructor({ onInterim, onFinal, onState, onError, onNotice, onStatus, transcribe, pauseMs = 1600 }) {
-    Object.assign(this, { onInterim, onFinal, onState, onError, onNotice, onStatus, transcribe, pauseMs });
+  constructor({ onInterim, onFinal, onState, onError, onNotice, onStatus, transcribe, warmUp, pauseMs = 1600 }) {
+    Object.assign(this, { onInterim, onFinal, onState, onError, onNotice, onStatus, transcribe, warmUp, pauseMs });
     this.active = false;
     this.mode = "ptt";
     this.capturing = false;
@@ -152,6 +152,7 @@ export class Recorder {
     this.ctx = this.ctx || new AC();
     if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
     this.onState?.("listening");
+    this.warmUp?.();
     this._open().then(() => {
       if (!this.active) { if (this.mode === "ptt") this._close(); return; } // let go before the mic was ready
       if (this.ctx.state !== "running") {
@@ -230,6 +231,7 @@ export class Recorder {
       return;
     }
     // Phone call: wait for speech, then send after a pause.
+    if (this.heard >= 3 && performance.now() - (this._warmed || 0) > 15000) { this._warmed = performance.now(); this.warmUp?.(); }
     let sum = 0;
     for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
     const rms = Math.sqrt(sum / frame.length);
@@ -270,6 +272,7 @@ export class Recorder {
       if (this.mode === "ptt") this.onNotice?.("Hold the button while you talk, then let go.");
       return;
     }
+    samples = trimSilence(samples, this.rate);
     this.busy = true;
     this.onStatus?.("Writing down what you said…");
     try {
@@ -289,6 +292,28 @@ export class Recorder {
 
   // In a phone call, keep listening after a miss.
   _again() { if (this.mode === "call" && this.stream) this.start("call"); }
+}
+
+// Cut the quiet before and after the person talks: less to send and to process.
+function trimSilence(samples, rate) {
+  const size = Math.round(rate * 0.02);
+  const levels = [];
+  for (let i = 0; i + size <= samples.length; i += size) {
+    let sum = 0;
+    for (let j = i; j < i + size; j++) sum += samples[j] * samples[j];
+    levels.push(Math.sqrt(sum / size));
+  }
+  if (levels.length < 10) return samples;
+  const sorted = [...levels].sort((a, b) => a - b);
+  const floor = sorted[Math.floor(sorted.length * 0.1)];
+  const peak = sorted[sorted.length - 1];
+  const threshold = Math.max(0.004, Math.min(floor * 3, peak * 0.15));
+  const first = levels.findIndex((l) => l > threshold);
+  if (first < 0) return samples; // let Gemini decide
+  let last = levels.length - 1;
+  while (last > first && levels[last] <= threshold) last--;
+  const pad = Math.round(rate * 0.3);
+  return samples.subarray(Math.max(0, first * size - pad), Math.min(samples.length, (last + 1) * size + pad));
 }
 
 // 16 kHz mono WAV, base64: small to send, and every Gemini model accepts it.

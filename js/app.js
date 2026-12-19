@@ -1,6 +1,6 @@
 import { WORLDVIEWS, RELATIONSHIPS, DIFFICULTIES, GROUP_ORDER, pick, makePerson } from "./personas.js";
 import { personaSystemPrompt, KICKOFF, coachSystemPrompt, transcriptForCoach } from "./prompts.js";
-import { chat, parseJSON, PROVIDERS, CLAUDE_MODELS, LLMError, transcribeAudio } from "./llm.js";
+import { chat, parseJSON, PROVIDERS, CLAUDE_MODELS, LLMError, transcribeAudio, warmUpGemini } from "./llm.js";
 import { Listener, Recorder, canListen, canRecord, canSpeak, speak, speakStream, splitSentences, stopSpeaking, pickVoice, englishVoices, onVoicesReady, unlockSpeech } from "./voice.js";
 
 // ── Storage ────────────────────────────────────────────────────────────────
@@ -233,6 +233,7 @@ const listener = new (useRecorder ? Recorder : Listener)({
   onNotice: (msg) => toast(msg),
   onStatus: (text) => setStatus(text),
   transcribe: (wav) => transcribeAudio(settings, wav),
+  warmUp: () => warmUpGemini(settings),
 });
 
 // ── Unfinished conversation, saved after every message ─────────────────────

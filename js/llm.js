@@ -162,14 +162,16 @@ export async function discoverGeminiModel(key) { return (await discoverGeminiMod
 // Turn "thinking" down for live conversation: it adds seconds to every reply.
 // Flash-Lite already thinks very little, so it's left alone.
 function geminiThinking(model, purpose) {
-  if ((purpose !== "chat" && purpose !== "transcribe") || /lite/.test(model)) return null;
   const v = parseFloat(model.match(/^gemini-([\d.]+)/)?.[1] || "0");
+  // Writing down what someone said needs no thinking at all, on any model.
+  if (purpose === "transcribe") return v >= 3 ? { thinkingLevel: "minimal" } : v >= 2.5 ? { thinkingBudget: 0 } : null;
+  if (purpose !== "chat" || /lite/.test(model)) return null;
   if (v >= 3) return { thinkingLevel: "low" };
   if (v >= 2.5 && /flash/.test(model)) return { thinkingBudget: 0 };
   return null;
 }
 
-async function geminiChat(settings, { system, messages, json, purpose, onText, timeout, temperature }) {
+async function geminiChat(settings, { system, messages, json, purpose, onText, timeout, temperature, maxTokens }) {
   const key = settings.keys.gemini;
   const auto = !settings.models?.gemini || settings.models.gemini === "auto";
   if (auto && !settings._geminiAuto?.length) settings._geminiAuto = await guard("Gemini", () => discoverGeminiModels(key));
@@ -183,7 +185,7 @@ async function geminiChat(settings, { system, messages, json, purpose, onText, t
       role: m.role === "assistant" ? "model" : "user",
       parts: m.audio ? [{ inlineData: { mimeType: "audio/wav", data: m.audio } }, { text: m.text }] : [{ text: m.text }],
     })),
-    generationConfig: { temperature: temperature ?? (json ? 0.4 : 0.9), maxOutputTokens: 8192 },
+    generationConfig: { temperature: temperature ?? (json ? 0.4 : 0.9), maxOutputTokens: maxTokens || 8192 },
   };
   if (json) body.generationConfig.responseMimeType = "application/json";
   if (thinking) body.generationConfig.thinkingConfig = thinking;
@@ -283,8 +285,25 @@ export async function transcribeAudio(settings, wavBase64) {
     purpose: "transcribe",
     timeout: TIMEOUT.chat,
     temperature: 0,
+    maxTokens: 2048,
   }));
   return /^\[?silence\]?\.?$/i.test(text.trim()) ? "" : text.trim();
+}
+
+// Open the connection to Google while the person is still talking, so the
+// recording doesn't wait for it afterward. Free: listing models uses no quota.
+let lastWarm = 0;
+export function warmUpGemini(settings) {
+  const key = settings.keys?.gemini;
+  if (!key || Date.now() - lastWarm < 20000) return;
+  lastWarm = Date.now();
+  const auto = !settings.models?.gemini || settings.models.gemini === "auto";
+  if (auto && !settings._geminiAuto?.length) {
+    discoverGeminiModels(key).then((m) => { settings._geminiAuto ||= m; }).catch(() => {});
+    return;
+  }
+  const model = auto ? settings._geminiAuto[0] : settings.models.gemini;
+  fetch(`${GEMINI_BASE}/models/${encodeURIComponent(model)}`, { headers: { "x-goog-api-key": key } }).catch(() => {});
 }
 
 // ── OpenRouter ─────────────────────────────────────────────────────────────

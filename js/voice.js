@@ -343,11 +343,16 @@ function toWavBase64(samples, rate) {
 
 // ── Speaking ───────────────────────────────────────────────────────────────
 const FEMALE_HINTS = /(samantha|victoria|karen|moira|tessa|fiona|zira|aria|jenny|ava|allison|susan|serena|female|woman|libby|sonia|natasha|google us english$|google uk english female)/i;
-const MALE_HINTS = /(alex|daniel|fred|tom|david|guy|mark|ryan|aaron|arthur|oliver|rishi|male|man\b|google uk english male)/i;
+const MALE_HINTS = /(aaron|evan|nathan|tom|alex|daniel|arthur|oliver|rishi|david|guy|mark|ryan|male|\bman\b|google uk english male)/i;
+// Apple's joke and retro voices (robot, singing, whispering). Never use them.
+const NOVELTY = /\b(fred|ralph|albert|junior|kathy|vicki|agnes|bruce|princess|zarvox|trinoids|whisper|wobble|jester|superstar|organ|cellos|bells|boing|bubbles|bahh|bad news|good news|deranged|hysterical|grandpa|grandma|eddy|flo|reed|rocko|sandy|shelley)\b/i;
+// Most natural-sounding first; Siri-quality voices on iPhone lead.
+const BEST = { m: ["aaron", "evan", "nathan", "tom", "alex", "daniel", "arthur", "oliver", "rishi"], f: ["samantha", "ava", "zoe", "allison", "susan", "serena", "karen", "moira", "tessa", "fiona"] };
+const quality = (v) => /premium|enhanced|natural|neural|siri|online/i.test(v.name + " " + v.voiceURI);
 
 export function englishVoices() {
   if (!canSpeak) return [];
-  return speechSynthesis.getVoices().filter((v) => /^en[-_]/i.test(v.lang));
+  return speechSynthesis.getVoices().filter((v) => /^en[-_]/i.test(v.lang) && !NOVELTY.test(v.name) && !/eloquence/i.test(v.voiceURI));
 }
 
 export function onVoicesReady(cb) {
@@ -364,10 +369,12 @@ export function pickVoice(gender, preferredName) {
   }
   const hint = gender === "f" ? FEMALE_HINTS : MALE_HINTS;
   const other = gender === "f" ? MALE_HINTS : FEMALE_HINTS;
+  const best = BEST[gender === "f" ? "f" : "m"];
+  const rank = (v) => { const i = best.findIndex((n) => new RegExp(`\\b${n}\\b`, "i").test(v.name)); return i < 0 ? 0 : (best.length - i) / best.length; };
   const score = (v) =>
     (hint.test(v.name) ? 4 : 0) - (other.test(v.name) ? 4 : 0) +
-    (/natural|neural|premium|enhanced|online/i.test(v.name) ? 2 : 0) +
-    (/^en-us/i.test(v.lang) ? 1 : 0);
+    (quality(v) ? 3 : 0) + rank(v) * 2 +
+    (/^en-us/i.test(v.lang) ? 0.5 : 0);
   return voices.slice().sort((a, b) => score(b) - score(a))[0] || null;
 }
 

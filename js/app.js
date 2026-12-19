@@ -316,7 +316,7 @@ function openChat() {
 
   $("#chat-avatar").textContent = person.name[0];
   $("#chat-name").textContent = person.name;
-  $("#chat-sub").textContent = `${worldview.label} · ${relationship.label} · ${difficulty.label}`;
+  $("#chat-sub").textContent = `${worldview.label} · ${relationship.short || relationship.label} · ${difficulty.label}`;
   $("#speaker-toggle").setAttribute("aria-pressed", String(settings.speak));
   $("#voice-row").hidden = session.mode === "type";
   $("#text-input").value = "";

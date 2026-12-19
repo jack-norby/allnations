@@ -37,6 +37,7 @@ body[data-tint="Spiritual"]          { --t1: #7f9a4e; --t2: #5f9a8a; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; }
+body { overflow-x: clip; } /* nothing may make the page wider than the phone */
 body {
   color: var(--ink);
   font: 16px/1.55 var(--sans);
@@ -150,7 +151,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .icon-btn:hover { border-color: var(--gold); color: var(--gold-deep); }
 
 /* ── Hero ────────────────────────────────────────────── */
-.hero { position: relative; text-align: center; padding: 300px 0 46px; margin-bottom: 8px; }
+.hero { position: relative; text-align: center; padding: 300px 0 46px; margin-bottom: 8px; overflow-x: clip; }
 .hero-light {
   position: absolute; left: 50%; top: -120px; width: 640px; height: 640px; margin-left: -320px; pointer-events: none;
   background:
@@ -302,7 +303,9 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 .avatar.speaking { animation: halo 1.6s ease-in-out infinite; border-color: var(--gold); }
 .who-name { font: 400 1.35rem/1.05 var(--display); text-transform: uppercase; letter-spacing: .04em; }
-.who-sub { font-size: .66rem; text-transform: uppercase; letter-spacing: .16em; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px; }
+.who-text { flex: 1; min-width: 0; }
+.who-name { overflow-wrap: anywhere; }
+.who-sub { font-size: .66rem; line-height: 1.45; text-transform: uppercase; letter-spacing: .12em; color: var(--ink-3); margin-top: 3px; }
 #speaker-toggle .off { display: none; }
 #speaker-toggle[aria-pressed="false"] .on { display: none; }
 #speaker-toggle[aria-pressed="false"] .off { display: block; }
